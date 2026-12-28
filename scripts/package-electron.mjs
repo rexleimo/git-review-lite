@@ -1,0 +1,25 @@
+import { cp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const source = path.join(root, 'node_modules/electron/dist/Electron.app');
+const target = path.join(root, 'bin/GitReviewLite.app');
+await rm(target, { recursive: true, force: true });
+await mkdir(path.dirname(target), { recursive: true });
+execFileSync("/usr/bin/ditto", [source, target]);
+const appDir = path.join(target, 'Contents/Resources/app');
+await mkdir(appDir, { recursive: true });
+await cp(path.join(root, 'electron'), path.join(appDir, 'electron'), { recursive: true });
+await cp(path.join(root, 'renderer', 'dist'), path.join(appDir, 'renderer', 'dist'), { recursive: true });
+await cp(path.join(root, 'package.json'), path.join(appDir, 'package.json'));
+const executable = path.join(target, 'Contents/MacOS');
+const plistPath = path.join(target, 'Contents/Info.plist');
+const plist = await readFile(plistPath, 'utf8');
+await writeFile(plistPath, plist.replaceAll('<string>Electron</string>', '<string>GitReviewLite</string>'));
+execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleExecutable', '-string', 'Electron', plistPath]);
+execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', 'com.rexleimo.gitreviewlite', plistPath]);
+execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleShortVersionString', '-string', '0.3.0', plistPath]);
+execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleVersion', '-string', '3', plistPath]);
+console.log(target);
