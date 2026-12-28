@@ -52,3 +52,27 @@
 .file-stats { font-size: 11px; }
 .git-diff { font-size: 13px; line-height: 1.6; }
 .statusbar { font-size: 12px; }
+.split-diff { min-width: 980px; padding: 0 0 14px; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", monospace; }
+.split-diff-head { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid #3b3b35; background: #191916; color: #a8a69e; font: 600 12px/32px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.split-diff-head span { padding: 0 16px; }
+.split-diff-head span + span { border-left: 1px solid #3b3b35; }
+.split-meta, .split-hunk { padding: 5px 16px; white-space: pre; }
+.split-meta { color: #a7a59b; background: #191916; }
+.split-hunk { margin: 6px 0 2px; border-block: 1px solid #33332d; background: #242117; color: #ffd43b; }
+.split-row { display: grid; grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr); min-height: 24px; }
+.split-divider { background: #3b3b35; }
+.diff-cell { display: grid; grid-template-columns: 52px 20px minmax(0, 1fr); align-items: stretch; min-width: 0; padding-right: 12px; white-space: pre; overflow: hidden; }
+.diff-cell:hover { background: #252520; }
+.diff-cell code { min-width: 0; overflow: hidden; color: inherit; font: inherit; text-overflow: clip; }
+.split-line-number { padding-right: 10px; color: #66655d; text-align: right; user-select: none; }
+.split-line-marker { color: #8f8d82; text-align: center; user-select: none; }
+.diff-cell-remove { background: rgba(248,81,73,.17); color: #ffd0cb; }
+.diff-cell-add { background: rgba(46,160,67,.19); color: #c5f5d0; }
+.diff-cell-empty { background: rgba(127,127,118,.08); }
+:root[data-theme="light"] .split-diff-head { border-bottom-color: #dedcd3; background: #eeece5; color: #5e5b52; }
+:root[data-theme="light"] .split-diff-head span + span { border-left-color: #dedcd3; }
+:root[data-theme="light"] .split-meta { background: #eeece5; color: #5e5b52; }
+:root[data-theme="light"] .split-hunk { border-color: #dac47a; background: #fff3c5; color: #806100; }
+:root[data-theme="light"] .split-divider { background: #dedcd3; }
+:root[data-theme="light"] .diff-cell:hover { background: #eeece5; }
+:root[data-theme="light"] .split-line-number { color: #8b887e; }

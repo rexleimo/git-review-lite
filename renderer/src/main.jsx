@@ -70,6 +70,38 @@ function parsePatch(value) {
   });
 }
 
+function buildSideBySideRows(rows) {
+  const result = [];
+  let removed = [];
+  let added = [];
+  const flushChanges = () => {
+    const count = Math.max(removed.length, added.length);
+    for (let index = 0; index < count; index += 1) {
+      result.push({
+        type: 'line',
+        left: removed[index] ? { kind: 'remove', number: removed[index].oldLine, text: removed[index].text } : null,
+        right: added[index] ? { kind: 'add', number: added[index].newLine, text: added[index].text } : null,
+      });
+    }
+    removed = [];
+    added = [];
+  };
+  for (const row of rows) {
+    if (row.type === 'remove') { removed.push(row); continue; }
+    if (row.type === 'add') { added.push(row); continue; }
+    flushChanges();
+    if (row.type === 'header') result.push({ type: 'header', text: row.text });
+    else if (row.type === 'hunk') result.push({ type: 'hunk', text: row.text });
+    else result.push({
+      type: 'line',
+      left: { kind: 'context', number: row.oldLine, text: row.text },
+      right: { kind: 'context', number: row.newLine, text: row.text },
+    });
+  }
+  flushChanges();
+  return result;
+}
+
 function App() {
   const [repo, setRepo] = useState(null);
   const [changes, setChanges] = useState([]);
@@ -154,6 +186,7 @@ function App() {
 
   const selectedChange = changes.find(item => item.path === selectedPath);
   const rows = useMemo(() => parsePatch(patch), [patch]);
+  const splitRows = useMemo(() => buildSideBySideRows(rows), [rows]);
   const fileTree = useMemo(() => buildFileTree(changes), [changes]);
   const repoName = repo?.path?.split('/').filter(Boolean).at(-1) || '未选择仓库';
   const branch = repo?.branch || 'detached HEAD';
@@ -176,13 +209,22 @@ function App() {
   return <LocaleProvider locale="zh-CN"><Theme scheme={theme} recipe="product" wildness="wild" density="compact" className="app-theme"><div className="app-shell">
     <header className="topbar"><div className="brand-lockup"><span className="brand-mark">GR</span><div><strong>GitReviewLite</strong><span>本地 Git 变更审查</span></div></div><div className="repo-summary"><strong>{repoName}</strong><span>{branch} · {repo?.commit || '未提交'}</span></div><div className="top-actions"><Button size="sm" variant="secondary" className="theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={`切换到${theme === 'dark' ? '亮色' : '深色'}主题`}>{theme === 'dark' ? '☀ 亮色' : '☾ 深色'}</Button><Button size="sm" variant="secondary" onClick={chooseRepository} loading={loading}>打开仓库</Button><Button size="sm" variant="primary" onClick={() => refresh()} disabled={!repo || loading}>刷新</Button></div></header>
     <main className="workspace"><Card className="file-panel" density="flush"><CardHeader className="panel-heading"><div><CardTitle as="h2">变更文件</CardTitle><CardDescription>{changes.length} 个文件 · 已审查 {reviewed.size}</CardDescription></div><Badge tone={changes.length ? 'warning' : 'neutral'}>{changes.length}</Badge></CardHeader><CardContent className="file-list">{changes.length === 0 ? <div className="empty-state">{repo ? '工作区干净' : '尚未选择仓库'}</div> : <FileTree nodes={fileTree} selectedPath={selectedPath} reviewed={reviewed} onSelect={selectFile} />}</CardContent></Card>
-      <section className="review-panel"><Card className="diff-card" density="flush"><CardHeader className="diff-heading"><div className="diff-title-wrap"><CardTitle as="h2">{selectedPath || '选择一个文件'}</CardTitle><CardDescription>{selectedChange ? `${statusLabel(selectedChange.status)} · ${selectedChange.added || 0} 新增 · ${selectedChange.deleted || 0} 删除` : '统一 Diff 视图'}</CardDescription></div><Button size="sm" variant={reviewed.has(selectedPath) ? 'secondary' : 'primary'} disabled={!selectedPath} onClick={toggleReviewed}>{reviewed.has(selectedPath) ? '已审查' : '标记为已审查'}</Button></CardHeader><CardContent className="diff-content">{error ? <div className="error-state">{error}</div> : rows.length ? <DiffRows rows={rows} /> : <div className="empty-state">选择文件后显示变更内容</div>}</CardContent></Card>
+      <section className="review-panel"><Card className="diff-card" density="flush"><CardHeader className="diff-heading"><div className="diff-title-wrap"><CardTitle as="h2">{selectedPath || '选择一个文件'}</CardTitle><CardDescription>{selectedChange ? `${statusLabel(selectedChange.status)} · ${selectedChange.added || 0} 新增 · ${selectedChange.deleted || 0} 删除` : '双栏 Diff 视图'}</CardDescription></div><Button size="sm" variant={reviewed.has(selectedPath) ? 'secondary' : 'primary'} disabled={!selectedPath} onClick={toggleReviewed}>{reviewed.has(selectedPath) ? '已审查' : '标记为已审查'}</Button></CardHeader><CardContent className="diff-content">{error ? <div className="error-state">{error}</div> : splitRows.length ? <SideBySideDiff rows={splitRows} /> : <div className="empty-state">选择文件后显示变更内容</div>}</CardContent></Card>
         <Card className="note-card" density="flush"><CardHeader className="note-heading"><div><CardTitle as="h3">审查备注</CardTitle><CardDescription>备注仅保存在本机</CardDescription></div><Badge tone="info">LOCAL</Badge></CardHeader><CardContent><TextArea aria-label="审查备注" value={note} onChange={updateNote} disabled={!selectedPath} placeholder="记录一个需要回看的问题……" rows={3} /></CardContent></Card></section>
     </main><footer className="statusbar"><span className="status-dot" />{status}<span className="status-spacer" />{repo?.path || '本地优先 · 无云端账号'}</footer>
   </div></Theme></LocaleProvider>;
 }
 
-function DiffRows({ rows }) { return <div className="git-diff" role="region" aria-label="Git diff">{rows.map((row, index) => row.type === 'hunk' ? <div className="diff-hunk" key={index}>{row.text}</div> : row.type === 'header' ? <div className="diff-header" key={index}>{row.text}</div> : <div className={`diff-line diff-${row.type}`} key={index}><span className="line-number">{row.oldLine}</span><span className="line-number">{row.newLine}</span><span className="line-marker">{row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' '}</span><code>{row.text}</code></div>)}</div>; }
+function SideBySideDiff({ rows }) {
+  return <div className="split-diff" role="region" aria-label="Git 双栏 Diff"><div className="split-diff-head"><span>旧版本</span><span>工作区</span></div>{rows.map((row, index) => {
+    if (row.type === 'header') return <div className="split-meta" key={index}>{row.text}</div>;
+    if (row.type === 'hunk') return <div className="split-hunk" key={index}>{row.text}</div>;
+    return <div className="split-row" key={index}><DiffCell line={row.left} /><span className="split-divider" /><DiffCell line={row.right} /></div>;
+  })}</div>;
+}
+function DiffCell({ line }) {
+  return <div className={`diff-cell${line ? ` diff-cell-${line.kind}` : ' diff-cell-empty'}`}><span className="split-line-number">{line?.number || ''}</span><span className="split-line-marker">{line?.kind === 'add' ? '+' : line?.kind === 'remove' ? '−' : line ? ' ' : ''}</span><code>{line?.text || ''}</code></div>;
+}
 function FileTree({ nodes, selectedPath, reviewed, onSelect }) { return <div className="file-tree">{nodes.map(node => <FileTreeNode key={`${node.type}-${node.path}`} node={node} level={0} selectedPath={selectedPath} reviewed={reviewed} onSelect={onSelect} />)}</div>; }
 function FileTreeNode({ node, level, selectedPath, reviewed, onSelect }) {
   const [open, setOpen] = useState(true);
