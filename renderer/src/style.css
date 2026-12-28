@@ -76,3 +76,6 @@
 :root[data-theme="light"] .split-divider { background: #dedcd3; }
 :root[data-theme="light"] .diff-cell:hover { background: #eeece5; }
 :root[data-theme="light"] .split-line-number { color: #8b887e; }
+:root[data-theme="light"] .diff-cell-remove { background: rgba(248,81,73,.12); color: #8a2d27; }
+:root[data-theme="light"] .diff-cell-add { background: rgba(46,160,67,.12); color: #1d6635; }
+:root[data-theme="light"] .diff-cell-empty { background: rgba(127,127,118,.08); }
