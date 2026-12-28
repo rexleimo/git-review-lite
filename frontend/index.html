@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GitReviewLite</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand"><span class="brand-dot"></span><span>GitReviewLite</span></div>
+        <div class="repo-summary" id="repoSummary">No repository selected</div>
+        <div class="toolbar">
+          <button class="button secondary" id="openRepo">Open repository</button>
+          <button class="button secondary" id="refresh" disabled>Refresh</button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <aside class="sidebar">
+          <div class="sidebar-heading">
+            <span>Changes</span>
+            <span class="count" id="changeCount">0</span>
+          </div>
+          <div class="branch-line" id="branchLine">Choose a repository to start</div>
+          <div class="file-list" id="fileList">
+            <div class="empty small">Working tree changes will appear here.</div>
+          </div>
+        </aside>
+
+        <section class="review-pane">
+          <div class="review-header">
+            <div>
+              <div class="file-title" id="fileTitle">Select a changed file</div>
+              <div class="file-meta" id="fileMeta">Local working tree</div>
+            </div>
+            <button class="button reviewed" id="reviewed" disabled>Mark reviewed</button>
+          </div>
+          <div class="diff-wrap" id="diffView">
+            <div class="empty">Open a Git repository to begin reviewing changes.</div>
+          </div>
+          <div class="notes">
+            <div class="notes-heading">Review note <span>stored locally</span></div>
+            <textarea id="note" disabled placeholder="Add a note for this file…"></textarea>
+          </div>
+        </section>
+      </main>
+
+      <div class="statusbar" id="statusbar">Ready</div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
