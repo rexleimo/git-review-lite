@@ -113,6 +113,7 @@ function App() {
   const [status, setStatus] = useState(initialStatus);
   const [error, setError] = useState('');
   const [theme, setTheme] = useState(() => safeGet(themeStorageKey) === 'light' ? 'light' : 'dark');
+  const [mergeSelections, setMergeSelections] = useState({});
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -123,6 +124,7 @@ function App() {
     if (!path) return;
     setSelectedPath(path);
     setPatch('');
+    setMergeSelections({});
     setError('');
     setNote(safeGet(noteKey(activeRepo, path)) || '');
     setStatus(`正在读取 ${path}`);
@@ -187,6 +189,12 @@ function App() {
   const selectedChange = changes.find(item => item.path === selectedPath);
   const rows = useMemo(() => parsePatch(patch), [patch]);
   const splitRows = useMemo(() => buildSideBySideRows(rows), [rows]);
+  const mergedRows = useMemo(() => splitRows.map((row, index) => {
+    if (row.type !== 'line') return row;
+    const side = mergeSelections[index] || (row.right ? 'right' : 'left');
+    const source = side === 'left' ? row.left : row.right;
+    return { ...row, selectedSide: side, center: source ? { ...source, kind: 'merged', number: row.right?.number || row.left?.number } : null };
+  }), [splitRows, mergeSelections]);
   const fileTree = useMemo(() => buildFileTree(changes), [changes]);
   const repoName = repo?.path?.split('/').filter(Boolean).at(-1) || '未选择仓库';
   const branch = repo?.branch || 'detached HEAD';
@@ -209,17 +217,18 @@ function App() {
   return <LocaleProvider locale="zh-CN"><Theme scheme={theme} recipe="product" wildness="wild" density="compact" className="app-theme"><div className="app-shell">
     <header className="topbar"><div className="brand-lockup"><span className="brand-mark">GR</span><div><strong>GitReviewLite</strong><span>本地 Git 变更审查</span></div></div><div className="repo-summary"><strong>{repoName}</strong><span>{branch} · {repo?.commit || '未提交'}</span></div><div className="top-actions"><Button size="sm" variant="secondary" className="theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={`切换到${theme === 'dark' ? '亮色' : '深色'}主题`}>{theme === 'dark' ? '☀ 亮色' : '☾ 深色'}</Button><Button size="sm" variant="secondary" onClick={chooseRepository} loading={loading}>打开仓库</Button><Button size="sm" variant="primary" onClick={() => refresh()} disabled={!repo || loading}>刷新</Button></div></header>
     <main className="workspace"><Card className="file-panel" density="flush"><CardHeader className="panel-heading"><div><CardTitle as="h2">变更文件</CardTitle><CardDescription>{changes.length} 个文件 · 已审查 {reviewed.size}</CardDescription></div><Badge tone={changes.length ? 'warning' : 'neutral'}>{changes.length}</Badge></CardHeader><CardContent className="file-list">{changes.length === 0 ? <div className="empty-state">{repo ? '工作区干净' : '尚未选择仓库'}</div> : <FileTree nodes={fileTree} selectedPath={selectedPath} reviewed={reviewed} onSelect={selectFile} />}</CardContent></Card>
-      <section className="review-panel"><Card className="diff-card" density="flush"><CardHeader className="diff-heading"><div className="diff-title-wrap"><CardTitle as="h2">{selectedPath || '选择一个文件'}</CardTitle><CardDescription>{selectedChange ? `${statusLabel(selectedChange.status)} · ${selectedChange.added || 0} 新增 · ${selectedChange.deleted || 0} 删除` : '双栏 Diff 视图'}</CardDescription></div><Button size="sm" variant={reviewed.has(selectedPath) ? 'secondary' : 'primary'} disabled={!selectedPath} onClick={toggleReviewed}>{reviewed.has(selectedPath) ? '已审查' : '标记为已审查'}</Button></CardHeader><CardContent className="diff-content">{error ? <div className="error-state">{error}</div> : splitRows.length ? <SideBySideDiff rows={splitRows} /> : <div className="empty-state">选择文件后显示变更内容</div>}</CardContent></Card>
+      <section className="review-panel"><Card className="diff-card" density="flush"><CardHeader className="diff-heading"><div className="diff-title-wrap"><CardTitle as="h2">{selectedPath || '选择一个文件'}</CardTitle><CardDescription>{selectedChange ? `${statusLabel(selectedChange.status)} · ${selectedChange.added || 0} 新增 · ${selectedChange.deleted || 0} 删除` : '三方合并 Diff 视图'}</CardDescription></div><Button size="sm" variant={reviewed.has(selectedPath) ? 'secondary' : 'primary'} disabled={!selectedPath} onClick={toggleReviewed}>{reviewed.has(selectedPath) ? '已审查' : '标记为已审查'}</Button></CardHeader><CardContent className="diff-content">{error ? <div className="error-state">{error}</div> : mergedRows.length ? <ThreeWayDiff rows={mergedRows} onChoose={(index, side) => setMergeSelections(previous => ({ ...previous, [index]: side }))} onChooseAll={side => setMergeSelections(Object.fromEntries(mergedRows.map((row, index) => row.type === 'line' ? [index, side] : null).filter(Boolean)))} /> : <div className="empty-state">选择文件后显示变更内容</div>}</CardContent></Card>
         <Card className="note-card" density="flush"><CardHeader className="note-heading"><div><CardTitle as="h3">审查备注</CardTitle><CardDescription>备注仅保存在本机</CardDescription></div><Badge tone="info">LOCAL</Badge></CardHeader><CardContent><TextArea aria-label="审查备注" value={note} onChange={updateNote} disabled={!selectedPath} placeholder="记录一个需要回看的问题……" rows={3} /></CardContent></Card></section>
     </main><footer className="statusbar"><span className="status-dot" />{status}<span className="status-spacer" />{repo?.path || '本地优先 · 无云端账号'}</footer>
   </div></Theme></LocaleProvider>;
 }
 
-function SideBySideDiff({ rows }) {
-  return <div className="split-diff" role="region" aria-label="Git 双栏 Diff"><div className="split-diff-head"><span>旧版本</span><span>工作区</span></div>{rows.map((row, index) => {
-    if (row.type === 'header') return <div className="split-meta" key={index}>{row.text}</div>;
-    if (row.type === 'hunk') return <div className="split-hunk" key={index}>{row.text}</div>;
-    return <div className="split-row" key={index}><DiffCell line={row.left} /><span className="split-divider" /><DiffCell line={row.right} /></div>;
+function ThreeWayDiff({ rows, onChoose, onChooseAll }) {
+  return <div className="three-way-diff" role="region" aria-label="Git 三方合并 Diff"><div className="merge-toolbar"><span>合并结果 · 预览</span><div><button type="button" onClick={() => onChooseAll('left')}>全部使用旧版本</button><button type="button" onClick={() => onChooseAll('right')}>全部使用工作区</button></div></div><div className="three-way-head"><span>旧版本</span><span>合并结果</span><span>工作区变更</span></div>{rows.map((row, index) => {
+    if (row.type === 'header') return <div className="three-way-meta" key={index}>{row.text}</div>;
+    if (row.type === 'hunk') return <div className="three-way-hunk" key={index}>{row.text}</div>;
+    const changed = row.left?.kind !== 'context' || row.right?.kind !== 'context';
+    return <div className="three-way-row" key={index}><DiffCell line={row.left} /><div className="merge-cell"><DiffCell line={row.center} />{changed && <div className="merge-actions">{row.left && <button type="button" className={row.selectedSide === 'left' ? 'is-selected' : ''} onClick={() => onChoose(index, 'left')}>← 使用左侧</button>}{row.right && <button type="button" className={row.selectedSide === 'right' ? 'is-selected' : ''} onClick={() => onChoose(index, 'right')}>使用右侧 →</button>}</div>}</div><DiffCell line={row.right} /></div>;
   })}</div>;
 }
 function DiffCell({ line }) {

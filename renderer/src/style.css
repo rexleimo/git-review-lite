@@ -79,3 +79,29 @@
 :root[data-theme="light"] .diff-cell-remove { background: rgba(248,81,73,.12); color: #8a2d27; }
 :root[data-theme="light"] .diff-cell-add { background: rgba(46,160,67,.12); color: #1d6635; }
 :root[data-theme="light"] .diff-cell-empty { background: rgba(127,127,118,.08); }
+.three-way-diff { min-width: 1120px; padding: 0 0 14px; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", monospace; }
+.merge-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-bottom: 1px solid #3b3b35; background: #171714; color: #a8a69e; font: 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.merge-toolbar div { display: flex; gap: 6px; }
+.merge-toolbar button, .merge-actions button { border: 1px solid #4c4c45; background: #242421; color: #d6d4cc; cursor: pointer; font: 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.merge-toolbar button { padding: 5px 8px; }
+.merge-toolbar button:hover, .merge-actions button:hover, .merge-actions button.is-selected { border-color: #ffd43b; background: #3a3214; color: #fff; }
+.three-way-head { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-bottom: 1px solid #3b3b35; background: #191916; color: #a8a69e; font: 600 12px/32px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.three-way-head span { padding: 0 12px; }
+.three-way-head span + span { border-left: 1px solid #3b3b35; }
+.three-way-meta, .three-way-hunk { grid-column: 1 / -1; padding: 5px 16px; white-space: pre; }
+.three-way-meta { color: #a7a59b; background: #191916; }
+.three-way-hunk { margin: 6px 0 2px; border-block: 1px solid #33332d; background: #242117; color: #ffd43b; }
+.three-way-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); min-height: 24px; }
+.three-way-row > .diff-cell + .merge-cell, .three-way-row > .merge-cell + .diff-cell { border-left: 1px solid #3b3b35; }
+.merge-cell { min-width: 0; }
+.merge-actions { display: flex; gap: 4px; padding: 3px 6px; border-top: 1px solid #3b3b35; background: #1a1a17; }
+.merge-actions button { padding: 3px 6px; }
+:root[data-theme="light"] .merge-toolbar { border-bottom-color: #dedcd3; background: #fffefb; color: #706e65; }
+:root[data-theme="light"] .merge-toolbar button, :root[data-theme="light"] .merge-actions button { border-color: #c7c5bc; background: #f0eee7; color: #34332d; }
+:root[data-theme="light"] .merge-toolbar button:hover, :root[data-theme="light"] .merge-actions button:hover, :root[data-theme="light"] .merge-actions button.is-selected { border-color: #b18300; background: #fff2b8; color: #1b1b18; }
+:root[data-theme="light"] .three-way-head { border-bottom-color: #dedcd3; background: #eeece5; color: #5e5b52; }
+:root[data-theme="light"] .three-way-head span + span { border-left-color: #dedcd3; }
+:root[data-theme="light"] .three-way-meta { background: #eeece5; color: #5e5b52; }
+:root[data-theme="light"] .three-way-hunk { border-color: #dac47a; background: #fff3c5; color: #806100; }
+:root[data-theme="light"] .three-way-row > .diff-cell + .merge-cell, :root[data-theme="light"] .three-way-row > .merge-cell + .diff-cell { border-left-color: #dedcd3; }
+:root[data-theme="light"] .merge-actions { border-top-color: #dedcd3; background: #f4f2ec; }
