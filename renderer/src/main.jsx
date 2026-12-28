@@ -10,6 +10,7 @@ import './style.css';
 
 const service = window.gitReview;
 const initialStatus = '打开一个 Git 仓库开始审查';
+const themeStorageKey = 'git-review-lite:theme';
 
 function safeGet(key) { try { return window.localStorage.getItem(key); } catch { return null; } }
 function safeSet(key, value) { try { window.localStorage.setItem(key, value); } catch {} }
@@ -48,6 +49,12 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState(initialStatus);
   const [error, setError] = useState('');
+  const [theme, setTheme] = useState(() => safeGet(themeStorageKey) === 'light' ? 'light' : 'dark');
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    safeSet(themeStorageKey, theme);
+  }, [theme]);
 
   const selectFile = useCallback(async (path, availableChanges = changes, activeRepo = repo) => {
     if (!path) return;
@@ -134,8 +141,8 @@ function App() {
     if (repo && selectedPath) safeSet(noteKey(repo, selectedPath), value);
   }
 
-  return <LocaleProvider locale="zh-CN"><Theme scheme="dark" recipe="product" wildness="wild" density="compact" className="app-theme"><div className="app-shell">
-    <header className="topbar"><div className="brand-lockup"><span className="brand-mark">GR</span><div><strong>GitReviewLite</strong><span>本地 Git 变更审查</span></div></div><div className="repo-summary"><strong>{repoName}</strong><span>{branch} · {repo?.commit || '未提交'}</span></div><div className="top-actions"><Button size="sm" variant="secondary" onClick={chooseRepository} loading={loading}>打开仓库</Button><Button size="sm" variant="primary" onClick={() => refresh()} disabled={!repo || loading}>刷新</Button></div></header>
+  return <LocaleProvider locale="zh-CN"><Theme scheme={theme} recipe="product" wildness="wild" density="compact" className="app-theme"><div className="app-shell">
+    <header className="topbar"><div className="brand-lockup"><span className="brand-mark">GR</span><div><strong>GitReviewLite</strong><span>本地 Git 变更审查</span></div></div><div className="repo-summary"><strong>{repoName}</strong><span>{branch} · {repo?.commit || '未提交'}</span></div><div className="top-actions"><div className="theme-switcher" role="group" aria-label="主题模式"><Button size="sm" variant={theme === 'dark' ? 'primary' : 'secondary'} onClick={() => setTheme('dark')}>深色</Button><Button size="sm" variant={theme === 'light' ? 'primary' : 'secondary'} onClick={() => setTheme('light')}>亮色</Button></div><Button size="sm" variant="secondary" onClick={chooseRepository} loading={loading}>打开仓库</Button><Button size="sm" variant="primary" onClick={() => refresh()} disabled={!repo || loading}>刷新</Button></div></header>
     <main className="workspace"><Card className="file-panel" density="flush"><CardHeader className="panel-heading"><div><CardTitle as="h2">变更文件</CardTitle><CardDescription>{changes.length} 个文件 · 已审查 {reviewed.size}</CardDescription></div><Badge tone={changes.length ? 'warning' : 'neutral'}>{changes.length}</Badge></CardHeader><CardContent className="file-list">{changes.length === 0 ? <div className="empty-state">{repo ? '工作区干净' : '尚未选择仓库'}</div> : changes.map(change => <button className={`file-row${change.path === selectedPath ? ' is-active' : ''}${reviewed.has(change.path) ? ' is-reviewed' : ''}`} key={`${change.status}-${change.path}`} onClick={() => selectFile(change.path)} type="button"><span className={`file-status status-${statusClass(change.status)}`}>{statusLabel(change.status)}</span><span className="file-name">{change.path}</span><span className="file-stats">{change.added ? `+${change.added}` : ''}{change.deleted ? ` −${change.deleted}` : ''}</span></button>)}</CardContent></Card>
       <section className="review-panel"><Card className="diff-card" density="flush"><CardHeader className="diff-heading"><div className="diff-title-wrap"><CardTitle as="h2">{selectedPath || '选择一个文件'}</CardTitle><CardDescription>{selectedChange ? `${statusLabel(selectedChange.status)} · ${selectedChange.added || 0} 新增 · ${selectedChange.deleted || 0} 删除` : '统一 Diff 视图'}</CardDescription></div><Button size="sm" variant={reviewed.has(selectedPath) ? 'secondary' : 'primary'} disabled={!selectedPath} onClick={toggleReviewed}>{reviewed.has(selectedPath) ? '已审查' : '标记为已审查'}</Button></CardHeader><CardContent className="diff-content">{error ? <div className="error-state">{error}</div> : rows.length ? <DiffRows rows={rows} /> : <div className="empty-state">选择文件后显示变更内容</div>}</CardContent></Card>
         <Card className="note-card" density="flush"><CardHeader className="note-heading"><div><CardTitle as="h3">审查备注</CardTitle><CardDescription>备注仅保存在本机</CardDescription></div><Badge tone="info">LOCAL</Badge></CardHeader><CardContent><TextArea aria-label="审查备注" value={note} onChange={updateNote} disabled={!selectedPath} placeholder="记录一个需要回看的问题……" rows={3} /></CardContent></Card></section>
