@@ -22,6 +22,37 @@ function statusLabel(status) { return status === '??' ? 'A' : status?.trim().sli
 function statusClass(status) { return statusLabel(status).toLowerCase(); }
 function showError(error) { return error?.message || String(error); }
 
+function buildFileTree(changes) {
+  const root = { type: 'folder', name: '', path: '', children: [] };
+  for (const change of changes) {
+    const parts = change.path.split('/').filter(Boolean);
+    let parent = root;
+    parts.forEach((part, index) => {
+      const isFile = index === parts.length - 1;
+      let child = parent.children.find(item => item.name === part && item.type === (isFile ? 'file' : 'folder'));
+      if (!child) {
+        child = isFile
+          ? { type: 'file', name: part, path: change.path, change }
+          : { type: 'folder', name: part, path: parent.path ? `${parent.path}/${part}` : part, children: [] };
+        parent.children.push(child);
+      }
+      parent = child;
+    });
+  }
+  const sortNodes = nodes => nodes.sort((a, b) => {
+    if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+    return a.name.localeCompare(b.name, 'zh-CN', { numeric: true });
+  });
+  const sortTree = node => {
+    if (node.type === 'folder') {
+      sortNodes(node.children);
+      node.children.forEach(sortTree);
+    }
+  };
+  sortTree(root);
+  return root.children;
+}
+
 function parsePatch(value) {
   let oldLine = 0;
   let newLine = 0;
@@ -123,6 +154,7 @@ function App() {
 
   const selectedChange = changes.find(item => item.path === selectedPath);
   const rows = useMemo(() => parsePatch(patch), [patch]);
+  const fileTree = useMemo(() => buildFileTree(changes), [changes]);
   const repoName = repo?.path?.split('/').filter(Boolean).at(-1) || '未选择仓库';
   const branch = repo?.branch || 'detached HEAD';
 
@@ -142,8 +174,8 @@ function App() {
   }
 
   return <LocaleProvider locale="zh-CN"><Theme scheme={theme} recipe="product" wildness="wild" density="compact" className="app-theme"><div className="app-shell">
-    <header className="topbar"><div className="brand-lockup"><span className="brand-mark">GR</span><div><strong>GitReviewLite</strong><span>本地 Git 变更审查</span></div></div><div className="repo-summary"><strong>{repoName}</strong><span>{branch} · {repo?.commit || '未提交'}</span></div><div className="top-actions"><div className="theme-switcher" role="group" aria-label="主题模式"><Button size="sm" variant={theme === 'dark' ? 'primary' : 'secondary'} onClick={() => setTheme('dark')}>深色</Button><Button size="sm" variant={theme === 'light' ? 'primary' : 'secondary'} onClick={() => setTheme('light')}>亮色</Button></div><Button size="sm" variant="secondary" onClick={chooseRepository} loading={loading}>打开仓库</Button><Button size="sm" variant="primary" onClick={() => refresh()} disabled={!repo || loading}>刷新</Button></div></header>
-    <main className="workspace"><Card className="file-panel" density="flush"><CardHeader className="panel-heading"><div><CardTitle as="h2">变更文件</CardTitle><CardDescription>{changes.length} 个文件 · 已审查 {reviewed.size}</CardDescription></div><Badge tone={changes.length ? 'warning' : 'neutral'}>{changes.length}</Badge></CardHeader><CardContent className="file-list">{changes.length === 0 ? <div className="empty-state">{repo ? '工作区干净' : '尚未选择仓库'}</div> : changes.map(change => <button className={`file-row${change.path === selectedPath ? ' is-active' : ''}${reviewed.has(change.path) ? ' is-reviewed' : ''}`} key={`${change.status}-${change.path}`} onClick={() => selectFile(change.path)} type="button"><span className={`file-status status-${statusClass(change.status)}`}>{statusLabel(change.status)}</span><span className="file-name">{change.path}</span><span className="file-stats">{change.added ? `+${change.added}` : ''}{change.deleted ? ` −${change.deleted}` : ''}</span></button>)}</CardContent></Card>
+    <header className="topbar"><div className="brand-lockup"><span className="brand-mark">GR</span><div><strong>GitReviewLite</strong><span>本地 Git 变更审查</span></div></div><div className="repo-summary"><strong>{repoName}</strong><span>{branch} · {repo?.commit || '未提交'}</span></div><div className="top-actions"><Button size="sm" variant="secondary" className="theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={`切换到${theme === 'dark' ? '亮色' : '深色'}主题`}>{theme === 'dark' ? '☀ 亮色' : '☾ 深色'}</Button><Button size="sm" variant="secondary" onClick={chooseRepository} loading={loading}>打开仓库</Button><Button size="sm" variant="primary" onClick={() => refresh()} disabled={!repo || loading}>刷新</Button></div></header>
+    <main className="workspace"><Card className="file-panel" density="flush"><CardHeader className="panel-heading"><div><CardTitle as="h2">变更文件</CardTitle><CardDescription>{changes.length} 个文件 · 已审查 {reviewed.size}</CardDescription></div><Badge tone={changes.length ? 'warning' : 'neutral'}>{changes.length}</Badge></CardHeader><CardContent className="file-list">{changes.length === 0 ? <div className="empty-state">{repo ? '工作区干净' : '尚未选择仓库'}</div> : <FileTree nodes={fileTree} selectedPath={selectedPath} reviewed={reviewed} onSelect={selectFile} />}</CardContent></Card>
       <section className="review-panel"><Card className="diff-card" density="flush"><CardHeader className="diff-heading"><div className="diff-title-wrap"><CardTitle as="h2">{selectedPath || '选择一个文件'}</CardTitle><CardDescription>{selectedChange ? `${statusLabel(selectedChange.status)} · ${selectedChange.added || 0} 新增 · ${selectedChange.deleted || 0} 删除` : '统一 Diff 视图'}</CardDescription></div><Button size="sm" variant={reviewed.has(selectedPath) ? 'secondary' : 'primary'} disabled={!selectedPath} onClick={toggleReviewed}>{reviewed.has(selectedPath) ? '已审查' : '标记为已审查'}</Button></CardHeader><CardContent className="diff-content">{error ? <div className="error-state">{error}</div> : rows.length ? <DiffRows rows={rows} /> : <div className="empty-state">选择文件后显示变更内容</div>}</CardContent></Card>
         <Card className="note-card" density="flush"><CardHeader className="note-heading"><div><CardTitle as="h3">审查备注</CardTitle><CardDescription>备注仅保存在本机</CardDescription></div><Badge tone="info">LOCAL</Badge></CardHeader><CardContent><TextArea aria-label="审查备注" value={note} onChange={updateNote} disabled={!selectedPath} placeholder="记录一个需要回看的问题……" rows={3} /></CardContent></Card></section>
     </main><footer className="statusbar"><span className="status-dot" />{status}<span className="status-spacer" />{repo?.path || '本地优先 · 无云端账号'}</footer>
@@ -151,5 +183,14 @@ function App() {
 }
 
 function DiffRows({ rows }) { return <div className="git-diff" role="region" aria-label="Git diff">{rows.map((row, index) => row.type === 'hunk' ? <div className="diff-hunk" key={index}>{row.text}</div> : row.type === 'header' ? <div className="diff-header" key={index}>{row.text}</div> : <div className={`diff-line diff-${row.type}`} key={index}><span className="line-number">{row.oldLine}</span><span className="line-number">{row.newLine}</span><span className="line-marker">{row.type === 'add' ? '+' : row.type === 'remove' ? '−' : ' '}</span><code>{row.text}</code></div>)}</div>; }
+function FileTree({ nodes, selectedPath, reviewed, onSelect }) { return <div className="file-tree">{nodes.map(node => <FileTreeNode key={`${node.type}-${node.path}`} node={node} level={0} selectedPath={selectedPath} reviewed={reviewed} onSelect={onSelect} />)}</div>; }
+function FileTreeNode({ node, level, selectedPath, reviewed, onSelect }) {
+  const [open, setOpen] = useState(true);
+  if (node.type === 'folder') {
+    return <div className="tree-folder-group"><button className="tree-folder" style={{ '--tree-level': level }} type="button" onClick={() => setOpen(value => !value)} aria-expanded={open}><span className="tree-caret">{open ? '▾' : '▸'}</span><span className="tree-folder-icon">📁</span><span>{node.name}</span></button>{open && node.children.map(child => <FileTreeNode key={`${child.type}-${child.path}`} node={child} level={level + 1} selectedPath={selectedPath} reviewed={reviewed} onSelect={onSelect} />)}</div>;
+  }
+  const change = node.change;
+  return <button className={`file-row tree-file${change.path === selectedPath ? ' is-active' : ''}${reviewed.has(change.path) ? ' is-reviewed' : ''}`} style={{ '--tree-level': level }} onClick={() => onSelect(change.path)} type="button"><span className={`file-status status-${statusClass(change.status)}`}>{statusLabel(change.status)}</span><span className="file-name">{node.name}</span><span className="file-stats">{change.added ? `+${change.added}` : ''}{change.deleted ? ` −${change.deleted}` : ''}</span></button>;
+}
 function ErrorBoundary({ children }) { return children; }
 createRoot(document.getElementById('root')).render(<ErrorBoundary><App /></ErrorBoundary>);
