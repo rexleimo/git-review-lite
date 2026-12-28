@@ -48,6 +48,7 @@ function parseStatus(output) {
   return output.split('\n').filter(Boolean).map(line => ({
     status: line.slice(0, 2),
     path: line.slice(3).trim(),
+    editable: true,
     added: 0,
     deleted: 0,
   }));
@@ -56,7 +57,7 @@ function parseStatus(output) {
 function parseNameStatus(output) {
   return output.split('\n').filter(Boolean).map(line => {
     const [status, filePath] = line.split('\t');
-    return { status, path: filePath, added: 0, deleted: 0 };
+    return { status, path: filePath, editable: false, added: 0, deleted: 0 };
   }).filter(change => change.path);
 }
 
@@ -99,10 +100,94 @@ function diff(filePath) {
   return { path: filePath, patch };
 }
 
+function splitFileLines(value) {
+  const lines = String(value || '').split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}
+
+function parseHunks(patch) {
+  const hunks = [];
+  let current = null;
+  for (const line of String(patch || '').split('\n')) {
+    if (line.startsWith('@@')) {
+      const match = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+      if (!match) continue;
+      current = {
+        oldStart: Number(match[1]),
+        oldCount: Number(match[2] || 1),
+        lines: [],
+      };
+      hunks.push(current);
+      continue;
+    }
+    if (current && (line.startsWith(' ') || line.startsWith('+') || line.startsWith('-') || line.startsWith('\\'))) current.lines.push(line);
+  }
+  return hunks;
+}
+
+function mergedHunkLines(hunk, choices, choiceCursor) {
+  const result = [];
+  let removed = [];
+  let added = [];
+  const flush = () => {
+    const count = Math.max(removed.length, added.length);
+    for (let index = 0; index < count; index += 1) {
+      const side = choices[choiceCursor.value] || (added[index] ? 'right' : 'left');
+      choiceCursor.value += 1;
+      const left = removed[index] ?? null;
+      const right = added[index] ?? null;
+      const selected = side === 'left' ? left : right;
+      if (selected !== null) result.push(selected);
+    }
+    removed = [];
+    added = [];
+  };
+  for (const line of hunk.lines) {
+    if (line.startsWith('-')) { removed.push(line.slice(1)); continue; }
+    if (line.startsWith('+')) { added.push(line.slice(1)); continue; }
+    flush();
+    if (line.startsWith(' ')) {
+      result.push(line.slice(1));
+      choiceCursor.value += 1;
+    }
+  }
+  flush();
+  return result;
+}
+
+function saveMerge(filePath, choices) {
+  if (!filePath || path.isAbsolute(filePath) || filePath.includes('..')) throw new Error('文件路径无效');
+  if (!runGit(['status', '--short', '--', filePath]).trim()) throw new Error('当前文件没有工作区变更，无法保存历史差异');
+  const currentPath = path.join(repositoryPath, filePath);
+  const current = fs.existsSync(currentPath) ? fs.readFileSync(currentPath, 'utf8') : '';
+  let base = '';
+  try { base = runGit(['show', `HEAD:${filePath}`]); } catch {}
+  const patch = diff(filePath).patch;
+  const hunks = parseHunks(patch);
+  if (!hunks.length) throw new Error('这个文件没有可保存的文本变更');
+  const baseLines = splitFileLines(base);
+  const output = [];
+  const choiceCursor = { value: 0 };
+  let cursor = 0;
+  for (const hunk of hunks) {
+    const start = hunk.oldStart === 0 ? 0 : hunk.oldStart - 1;
+    output.push(...baseLines.slice(cursor, start));
+    output.push(...mergedHunkLines(hunk, Array.isArray(choices) ? choices : [], choiceCursor));
+    cursor = start + hunk.oldCount;
+  }
+  output.push(...baseLines.slice(cursor));
+  const endsWithNewline = current.endsWith('\n') || base.endsWith('\n');
+  const content = output.join('\n') + (endsWithNewline && output.length ? '\n' : '');
+  fs.writeFileSync(currentPath, content, 'utf8');
+  return { path: filePath, bytes: Buffer.byteLength(content) };
+}
+
 function registerIpc() {
   ipcMain.handle('repository', () => repositoryPath ? repositoryInfo() : null);
   ipcMain.handle('changes', () => changes());
   ipcMain.handle('diff', (_event, filePath) => diff(filePath));
+  ipcMain.handle('save-merge', (_event, payload) => saveMerge(payload?.filePath, payload?.choices));
   ipcMain.handle('choose-repository', async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '选择 Git 仓库',
