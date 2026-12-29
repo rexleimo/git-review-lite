@@ -114,7 +114,10 @@ button, textarea { font: inherit; }
 .app-shell .rw-button[data-variant="secondary"], .app-shell .rw-button[data-variant="quiet"] { border-color: var(--line); background: var(--panel-raised); color: var(--text); }
 .app-shell .rw-button:hover:not(:disabled) { background: var(--selection); color: var(--text); text-decoration: none; }
 
-.merge-viewer { display: flex; flex-direction: column; width: 100%; min-width: 940px; height: 100%; min-height: 0; background: var(--editor); color: var(--text); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+.merge-viewer { position: relative; display: flex; flex-direction: column; width: 100%; min-width: 940px; height: 100%; min-height: 0; background: var(--editor); color: var(--text); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+.merge-titlebar { display: flex; align-items: baseline; justify-content: center; gap: 8px; min-height: 32px; padding: 6px 14px 5px; border-bottom: 1px solid var(--line); background: var(--panel); color: var(--text); font: 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.merge-titlebar strong { font-weight: 650; }
+.merge-titlebar span { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 .merge-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; padding: 5px 10px; border-bottom: 1px solid var(--line); background: var(--panel); color: var(--muted); font: 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
 .merge-toolbar-left { display: flex; align-items: center; gap: 6px; }
 .merge-toolbar button, .details-button, .merge-block-actions button { border: 1px solid var(--line); border-radius: 3px; background: var(--panel-raised); color: var(--text); cursor: pointer; font: 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
@@ -128,7 +131,14 @@ button, textarea { font: inherit; }
 .merge-head > div:last-child { border-right: 0; }
 .merge-head strong { color: var(--text); font-weight: 650; }
 .result-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-.lock-mark { color: var(--muted); font-size: 11px; }
+.merge-details-popover { position: absolute; z-index: 8; top: 74px; left: 10px; display: flex; align-items: center; gap: 10px; max-width: 360px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-raised); box-shadow: 0 5px 18px rgba(0, 0, 0, .14); color: var(--text); font: 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.merge-details-popover span { color: var(--muted); }
+.merge-details-popover button { width: 20px; height: 20px; margin-left: auto; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 16px; }
+.merge-settings-popover { position: absolute; z-index: 8; top: 70px; left: 430px; display: grid; gap: 8px; min-width: 170px; padding: 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-raised); box-shadow: 0 5px 18px rgba(0, 0, 0, .14); color: var(--text); font: 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.merge-settings-popover label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.merge-settings-popover input { accent-color: var(--accent); }
+.lock-mark { position: relative; display: inline-block; width: 13px; height: 11px; flex: none; border: 1px solid var(--muted); border-radius: 2px; }
+.lock-mark::before { position: absolute; left: 2px; top: -7px; width: 7px; height: 7px; border: 1px solid var(--muted); border-bottom: 0; border-radius: 6px 6px 0 0; content: ''; }
 .details-button { margin-left: auto; border: 0; background: transparent; color: var(--accent); }
 .merge-scroll { flex: 1; min-height: 250px; overflow: auto; background: var(--editor); }
 .merge-panes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); flex: 1; min-height: 0; overflow: hidden; background: var(--editor); }
@@ -140,32 +150,41 @@ button, textarea { font: inherit; }
 .merge-pane::-webkit-scrollbar-thumb { min-height: 28px; border: 3px solid transparent; border-radius: 10px; background: #aeb4bd; background-clip: padding-box; }
 .merge-pane-content { min-width: 100%; background: var(--editor); }
 .pane-context, .pane-change-source, .pane-change-result, .pane-gap { position: relative; min-width: 100%; overflow: hidden; }
+.pane-source-shell { position: relative; min-width: 100%; height: 100%; }
+.pane-source-shell.is-active { outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: -1px; }
 .pane-change-source.left-source { background: var(--left-bg); clip-path: polygon(0 0, 100% 0, calc(100% - 26px) 100%, 0 100%); }
 .pane-change-source.right-source { background: var(--right-bg); clip-path: polygon(26px 0, 100% 0, 100% 100%, 0 100%); }
 .pane-change-source.left-source.is-conflict { background: var(--left-strong); }
 .pane-change-source.right-source.is-conflict { background: var(--right-strong); }
+.pane-change-source.is-active, .pane-change-result.is-active { outline: 0; }
 .pane-change-result { z-index: 1; background: var(--editor); }
 .pane-change-result.is-conflict { background: var(--conflict-bg); clip-path: polygon(20px 0, 100% 0, 100% 100%, 20px 100%); }
+.pane-change-result.is-conflict.is-resolved { background: var(--right-bg); clip-path: polygon(20px 0, 100% 0, 100% 100%, 20px 100%); }
 .pane-overview { position: absolute; z-index: 3; top: 4px; right: 2px; bottom: 4px; width: 7px; border: 1px solid var(--line-subtle); border-radius: 4px; background: color-mix(in srgb, var(--line-subtle) 55%, transparent); pointer-events: none; }
-.pane-overview span { position: absolute; left: 1px; width: 5px; min-height: 4px; border-radius: 2px; }
+.pane-overview button { position: absolute; left: 1px; width: 5px; min-height: 4px; padding: 0; border: 0; border-radius: 2px; cursor: pointer; }
 .overview-change { background: #6eb57d; }
 .overview-conflict { background: #df9b70; }
 .merge-code-line { display: grid; grid-template-columns: 42px 17px minmax(0, 1fr); min-height: 23px; padding-right: 8px; overflow: hidden; white-space: pre; }
+.hide-line-numbers .merge-line-number, .hide-line-numbers .merge-editor-gutter { visibility: hidden; }
+.hide-change-highlights .pane-change-source, .hide-change-highlights .pane-change-result { background: var(--editor) !important; clip-path: none !important; }
 .merge-code-line code { min-width: 0; overflow: hidden; color: inherit; font: inherit; text-overflow: ellipsis; }
 .merge-code-line mark { padding: 0 1px; background: rgba(70, 130, 220, .24); color: inherit; }
 .merge-line-number { padding-right: 8px; color: var(--muted); text-align: right; user-select: none; }
 .merge-line-marker { color: var(--muted); text-align: center; user-select: none; }
 .center-line { background: var(--editor); }
 .merge-gap { min-height: 25px; padding: 5px; background: var(--panel); color: var(--muted); text-align: center; font: 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.pane-gap { width: 100%; border: 0; border-top: 1px solid transparent; border-bottom: 1px solid transparent; cursor: pointer; }
+.pane-gap:hover { border-color: var(--line); background: var(--selection); color: var(--accent); }
 .merge-editor { display: grid; grid-template-columns: 56px minmax(0, 1fr); min-width: 0; }
 .merge-editor-gutter { display: flex; flex-direction: column; align-items: flex-end; padding-left: 28px; padding-right: 8px; color: var(--muted); line-height: 23px; user-select: none; }
 .merge-editor textarea { width: 100%; min-height: 23px; padding: 0 8px 0 0; resize: vertical; overflow: auto; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; line-height: 23px; white-space: pre; }
 .editable-result-line textarea { width: 100%; min-height: 23px; padding: 0 8px 0 0; resize: none; overflow: hidden; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; line-height: 23px; white-space: pre; }
-.merge-block-actions { position: absolute; inset: 0; z-index: 2; pointer-events: none; border: 0; background: transparent; }
-.merge-block-actions span { display: none; }
-.merge-block-actions button { position: absolute; top: 2px; width: 24px; height: 22px; padding: 0; pointer-events: auto; border-radius: 3px; background: var(--panel-raised); font-size: 15px; line-height: 20px; }
-.merge-block-actions button:first-of-type { left: 3px; }
-.merge-block-actions button:last-of-type { right: 3px; }
+.merge-source-actions { position: absolute; z-index: 4; top: 2px; display: flex; gap: 2px; pointer-events: none; opacity: .22; transition: opacity .12s ease; }
+.pane-source-shell:hover .merge-source-actions, .pane-source-shell:focus-within .merge-source-actions, .pane-source-shell.is-active .merge-source-actions { opacity: 1; }
+.left-source-actions { right: 3px; }
+.right-source-actions { left: 3px; }
+.merge-source-actions button { width: 22px; height: 22px; padding: 0; pointer-events: auto; border: 1px solid var(--line); border-radius: 3px; background: var(--panel-raised); color: var(--text); cursor: pointer; font: 15px/20px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.merge-source-actions button:hover { border-color: var(--accent); background: var(--selection); }
 .merge-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; border-top: 1px solid var(--line); background: var(--panel); }
 .merge-footer-left, .merge-footer-right { display: flex; align-items: center; gap: 8px; }
 .footer-button { min-width: 112px; padding: 7px 14px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-raised); color: var(--text); cursor: pointer; font: 600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
