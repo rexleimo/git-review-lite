@@ -1,0 +1,138 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v0.4.0 (defaults to v<package.json version>)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-tag:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        name: Resolve release tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release tag: ${TAG}"
+
+  build-macos:
+    needs: resolve-tag
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Ensure Electron binary
+        run: |
+          if [ ! -d node_modules/electron/dist ]; then
+            node node_modules/electron/install.js
+          fi
+      - name: Validate sources
+        run: bun run check
+      - name: Package macOS app bundle
+        run: bun run package:mac
+      - name: Archive macOS release
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          mkdir -p dist-release
+          ASSET="GitReviewLite-${TAG}-macos-arm64.zip"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent bin/GitReviewLite.app "dist-release/${ASSET}"
+          (cd dist-release && shasum -a 256 "${ASSET}" > "${ASSET}.sha256")
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist-release/*
+          if-no-files-found: error
+
+  build-windows:
+    needs: resolve-tag
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Ensure Electron binary
+        shell: pwsh
+        run: |
+          if (!(Test-Path node_modules/electron/dist/electron.exe)) {
+            node node_modules/electron/install.js
+          }
+      - name: Validate sources
+        run: bun run check
+      - name: Package Windows app
+        run: bun run package:win
+      - name: Archive Windows release
+        shell: pwsh
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $asset = "GitReviewLite-$env:TAG-windows-x64.zip"
+          $zipPath = Join-Path dist-release $asset
+          Compress-Archive -Path bin/GitReviewLite-win32-x64 -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+          "$hash  $asset" | Set-Content -Path "$zipPath.sha256" -Encoding ascii
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist-release/*
+          if-no-files-found: error
+
+  publish-release:
+    needs: [resolve-tag, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Build SHA256SUMS.txt
+        shell: bash
+        run: |
+          cat release-assets/*.sha256 | sort -k2 > release-assets/SHA256SUMS.txt
+          rm -f release-assets/*.sha256
+          ls -la release-assets
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* --title "GitReviewLite ${TAG}" --generate-notes --latest
+          fi

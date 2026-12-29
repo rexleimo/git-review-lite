@@ -157,7 +157,7 @@
         copyBtn.textContent = '已复制命令';
         if (copyTimer) window.clearTimeout(copyTimer);
         copyTimer = window.setTimeout(function () {
-          copyBtn.textContent = '复制安装命令';
+          copyBtn.textContent = '复制源码命令';
           copyTimer = 0;
         }, 2000);
       }

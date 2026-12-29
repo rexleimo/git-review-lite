@@ -42,7 +42,7 @@
       <div class="nav-actions">
         <button id="theme-toggle" type="button" class="btn btn-sm btn-secondary" aria-pressed="false" aria-label="切换深浅色主题">深色</button>
         <a class="btn btn-sm btn-ghost btn-hide-mobile" href="https://github.com/rexleimo/git-review-lite" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a class="btn btn-sm btn-primary" href="#install">本地运行</a>
+        <a class="btn btn-sm btn-primary" href="https://github.com/rexleimo/git-review-lite/releases/latest" target="_blank" rel="noopener noreferrer">下载安装包</a>
       </div>
     </div>
   </header>
@@ -59,7 +59,7 @@
           <h1 class="hero-title">为 AI 写出的代码，留一张狂野干净的审查台</h1>
           <p class="hero-lede">Codex 与 Claude 几秒改完十几个文件。这里保留 IDEA 三栏 Diff 与 GitHub Desktop 节奏，只看差异、不装编辑器。</p>
           <div class="hero-actions">
-            <a class="btn btn-primary" href="#install">三行命令运行</a>
+            <a class="btn btn-primary" href="https://github.com/rexleimo/git-review-lite/releases/latest" target="_blank" rel="noopener noreferrer">下载最新安装包</a>
             <a class="btn btn-secondary" href="#demo">看实机宣传片</a>
           </div>
         </div>
@@ -325,7 +325,7 @@
     <section id="install" class="section section-tight">
       <div class="container">
         <div class="section-head">
-          <h2 class="section-title">三行命令，在本地仓库直接打开</h2>
+          <h2 class="section-title">下载 CI 构建安装包，或三行命令运行</h2>
           <p class="section-lead">无云端上传、无账号登录、无遥测收集，所有 Diff 与 Git 写操作都在你的本机仓库内完成。</p>
         </div>
 
@@ -338,16 +338,16 @@ cd git-review-lite && bun install
 <span class="install-comment"># 2. 启动桌面审查台（或打包 macOS 应用）</span>
 bun run start</pre>
             <div class="install-actions">
-              <button id="copy-cmd-btn" type="button" class="btn btn-primary">复制安装命令</button>
-              <a class="btn btn-secondary" href="https://github.com/rexleimo/git-review-lite/releases" target="_blank" rel="noopener noreferrer">查看源码与版本</a>
+              <a class="btn btn-primary" href="https://github.com/rexleimo/git-review-lite/releases/latest" target="_blank" rel="noopener noreferrer">前往 GitHub Releases 下载</a>
+              <button id="copy-cmd-btn" type="button" class="btn btn-secondary">复制源码命令</button>
             </div>
           </div>
 
           <div class="install-side">
-            <h3>独立官网与 Vercel 部署</h3>
-            <p>这个官网是零构建依赖的纯静态目录，已按 git.rexai.top 配置 Vercel 部署与长效静态资源缓存，无需指向 GitHub Pages 路径。</p>
+            <h3>CI 自动构建与独立官网</h3>
+            <p>GitHub Actions 自动构建 macOS arm64 与 Windows x64 安装包并发布到 Releases，这个零构建静态官网独立托管在 git.rexai.top。</p>
             <p class="install-note">官网域名：https://git.rexai.top</p>
-            <p class="install-note">当前版本：v0.4.0（MIT 开源）</p>
+            <p class="install-note">安装包发布：GitHub Releases（v0.4.0）</p>
           </div>
         </div>
       </div>
