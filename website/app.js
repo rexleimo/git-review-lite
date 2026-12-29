@@ -64,9 +64,10 @@
     });
   });
 
-  // Promo video controls & chapter seek
+  // Promo video controls, soundtrack toggle & chapter seek
   var promoVideo = document.getElementById('promo-video');
   var videoToggle = document.getElementById('video-toggle');
+  var videoMuteToggle = document.getElementById('video-mute-toggle');
   var seekButtons = Array.prototype.slice.call(document.querySelectorAll('[data-seek]'));
 
   function syncVideoButton() {
@@ -74,6 +75,13 @@
     var paused = promoVideo.paused;
     videoToggle.textContent = paused ? '播放演示' : '暂停演示';
     videoToggle.setAttribute('aria-pressed', paused ? 'true' : 'false');
+  }
+
+  function syncMuteButton() {
+    if (!promoVideo || !videoMuteToggle) return;
+    var muted = promoVideo.muted || promoVideo.volume === 0;
+    videoMuteToggle.textContent = muted ? '开启配乐' : '静音';
+    videoMuteToggle.setAttribute('aria-pressed', muted ? 'true' : 'false');
   }
 
   if (promoVideo && videoToggle) {
@@ -87,6 +95,22 @@
       }
     });
     syncVideoButton();
+  }
+
+  if (promoVideo && videoMuteToggle) {
+    promoVideo.addEventListener('volumechange', syncMuteButton);
+    videoMuteToggle.addEventListener('click', function () {
+      var nextMuted = !(promoVideo.muted || promoVideo.volume === 0);
+      promoVideo.muted = nextMuted;
+      if (!nextMuted && promoVideo.volume === 0) {
+        promoVideo.volume = 0.85;
+      }
+      if (!nextMuted && promoVideo.paused) {
+        promoVideo.play().catch(function () {});
+      }
+      syncMuteButton();
+    });
+    syncMuteButton();
   }
 
   seekButtons.forEach(function (btn) {

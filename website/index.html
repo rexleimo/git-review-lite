@@ -84,26 +84,29 @@
     <section id="demo" class="section section-alt">
       <div class="container">
         <div class="section-head">
-          <h2 class="section-title">实机录制：看懂三栏审查与多格式直览</h2>
-          <p class="section-lead">直接录制自本地运行中的 GitReviewLite 工作台，零剪辑特效，覆盖目录树审查、双向采纳、暗色切换与文档图片直览。</p>
+          <h2 class="section-title">25 秒产品宣传片：看懂痛点、三栏 Diff 与多格式直览</h2>
+          <p class="section-lead">配乐与转场节奏重制，完整呈现 AI 时代的代码审查痛点、IDEA 级三栏采纳与多模态直览。</p>
         </div>
 
         <div class="video-theater">
           <figure class="video-frame" data-slot="promo-video" data-kind="product">
             <video id="promo-video" controls autoplay muted loop playsinline poster="./assets/promo-poster.png">
-              <source src="./assets/promo.webm" type="video/webm">
               <source src="./assets/promo.mp4" type="video/mp4">
+              <source src="./assets/promo.webm" type="video/webm">
               当前浏览器不支持 HTML5 视频播放。
             </video>
           </figure>
 
           <div class="video-bar">
-            <button id="video-toggle" type="button" class="btn btn-primary" aria-pressed="false">暂停演示</button>
+            <div class="toggle-pair">
+              <button id="video-toggle" type="button" class="btn btn-primary" aria-pressed="false">暂停演示</button>
+              <button id="video-mute-toggle" type="button" class="btn btn-secondary" aria-pressed="true">开启配乐</button>
+            </div>
             <div class="video-chapters" role="group" aria-label="跳转宣传片章节">
-              <button type="button" class="btn-control" data-seek="0">删除与目录树</button>
-              <button type="button" class="btn-control" data-seek="2.4">双向三栏采纳</button>
-              <button type="button" class="btn-control" data-seek="7.5">暗色全景</button>
-              <button type="button" class="btn-control" data-seek="10.6">文档与图片直览</button>
+              <button type="button" class="btn-control" data-seek="0">痛点开场</button>
+              <button type="button" class="btn-control" data-seek="6.8">三栏 Diff</button>
+              <button type="button" class="btn-control" data-seek="11.6">目录树与回滚</button>
+              <button type="button" class="btn-control" data-seek="18.4">多格式直览</button>
             </div>
           </div>
         </div>
