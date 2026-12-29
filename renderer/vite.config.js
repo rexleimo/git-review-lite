@@ -340,6 +340,29 @@ function gitReviewApiPlugin() {
           return;
         }
 
+        if (pathname === '/thread-history' && req.method === 'GET') {
+          const threadId = reqUrl.searchParams.get('threadId') || '';
+          if (!threadId.trim()) {
+            return sendJson(res, 400, { error: '缺少 threadId 参数' });
+          }
+          const limitParam = reqUrl.searchParams.get('limit');
+          const limit = limitParam ? Number(limitParam) : undefined;
+          codexService
+            .getThreadHistory(threadId, { limit })
+            .then((data) => sendJson(res, 200, data))
+            .catch((error) => {
+              const message = error instanceof Error ? error.message : String(error);
+              sendJson(res, getHttpStatusForError(error), { error: message });
+            });
+          return;
+        }
+
+        if (pathname === '/events-since' && req.method === 'GET') {
+          const lastSeqParam = reqUrl.searchParams.get('lastSeq');
+          const lastSeq = lastSeqParam != null && lastSeqParam.trim() !== '' ? Number(lastSeqParam) : 0;
+          return sendJson(res, 200, codexService.getEventsSince(lastSeq));
+        }
+
         if (pathname === '/events' && req.method === 'GET') {
           res.statusCode = 200;
           res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -347,13 +370,29 @@ function gitReviewApiPlugin() {
           res.setHeader('Connection', 'keep-alive');
           res.setHeader('X-Accel-Buffering', 'no');
           res.flushHeaders?.();
-          res.write(': connected\n\n');
+          res.write('retry: 1500\n: connected\n\n');
 
-          const unsubscribe = codexService.onEvent((ev) => {
-            if (!res.writableEnded && !res.destroyed) {
+          let sentSeq = 0;
+          const writeEvent = (ev) => {
+            if (res.writableEnded || res.destroyed) return;
+            if (typeof ev?.seq === 'number') {
+              if (ev.seq <= sentSeq) return;
+              sentSeq = ev.seq;
+              res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
+            } else {
               res.write(`data: ${JSON.stringify(ev)}\n\n`);
             }
-          });
+          };
+
+          const rawLastId = req.headers['last-event-id'] ?? reqUrl.searchParams.get('lastEventId');
+          const lastEventId = rawLastId != null && String(rawLastId).trim() !== '' ? Number(rawLastId) : NaN;
+          if (Number.isFinite(lastEventId) && lastEventId > 0 && typeof codexService.getEventsSince === 'function') {
+            for (const ev of codexService.getEventsSince(lastEventId)) {
+              writeEvent(ev);
+            }
+          }
+
+          const unsubscribe = codexService.onEvent(writeEvent);
 
           const keepalive = setInterval(() => {
             if (!res.writableEnded && !res.destroyed) {

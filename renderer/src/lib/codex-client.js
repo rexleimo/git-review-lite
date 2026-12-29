@@ -52,6 +52,16 @@ export const codexClient = {
     return fetchJson(qs ? `/api/codex/threads?${qs}` : '/api/codex/threads');
   },
 
+  async threadHistory({ threadId, limit } = {}) {
+    if (isElectron && typeof ipc.codexThreadHistory === 'function') {
+      return ipc.codexThreadHistory({ threadId, limit });
+    }
+    const params = new URLSearchParams();
+    if (threadId) params.set('threadId', String(threadId));
+    if (limit != null) params.set('limit', String(limit));
+    return fetchJson(`/api/codex/thread-history?${params.toString()}`);
+  },
+
   async dispatch(payload = {}) {
     if (isElectron && typeof ipc.codexDispatch === 'function') {
       return ipc.codexDispatch(payload);
@@ -90,17 +100,56 @@ export const codexClient = {
     return postJson('/api/codex/open-desktop', payload);
   },
 
+  async eventsSince(lastSeq = 0) {
+    if (isElectron && typeof ipc.codexEventsSince === 'function') {
+      return ipc.codexEventsSince(lastSeq);
+    }
+    const params = new URLSearchParams({ lastSeq: String(lastSeq || 0) });
+    return fetchJson(`/api/codex/events-since?${params.toString()}`);
+  },
+
   subscribe(listener) {
     if (typeof listener !== 'function') return () => {};
+    let lastSeq = 0;
+    const forward = (payload) => {
+      if (payload && typeof payload.seq === 'number' && Number.isFinite(payload.seq)) {
+        if (payload.seq <= lastSeq) return;
+        lastSeq = payload.seq;
+      }
+      listener(payload);
+    };
+
     if (isElectron && typeof ipc.onCodexEvent === 'function') {
-      return ipc.onCodexEvent(listener);
+      return ipc.onCodexEvent(forward);
     }
     if (typeof EventSource !== 'undefined') {
       const source = new EventSource('/api/codex/events');
+      let hadConnected = false;
+      let reconnecting = false;
+
+      source.onopen = () => {
+        if (hadConnected && reconnecting) {
+          reconnecting = false;
+          listener({ type: 'connection', state: 'open' });
+        }
+        hadConnected = true;
+      };
+
+      source.onerror = () => {
+        if (source.readyState !== EventSource.CLOSED && !reconnecting) {
+          reconnecting = true;
+          listener({
+            type: 'connection',
+            state: 'reconnecting',
+            message: '本地事件流连接中断，正在自动重连…',
+          });
+        }
+      };
+
       source.onmessage = (event) => {
         try {
           const parsed = JSON.parse(event.data);
-          listener(parsed);
+          forward(parsed);
         } catch {
           // Ignore malformed event payloads
         }

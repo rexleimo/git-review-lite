@@ -11,6 +11,12 @@ import {
 } from 'wild-ui';
 import { codexClient } from '../lib/codex-client.js';
 import {
+  createInitialStreamState,
+  hydrateThreadHistory,
+  reduceCodexStreamEvent,
+  switchActiveThread,
+} from '../lib/codex-stream.js';
+import {
   DISPATCH_MODES,
   TRIAGE_ACTIONS,
   TRIAGE_SEVERITIES,
@@ -111,30 +117,6 @@ async function copyText(text) {
   }
 }
 
-function appendStreamDelta(entries, kind, event) {
-  const key = event.itemId || `${kind}:${event.turnId || 'active'}`;
-  const delta = typeof event.delta === 'string' ? event.delta : '';
-  if (!delta) return entries;
-  const idx = entries.findIndex((entry) => entry.key === key && entry.kind === kind);
-  if (idx >= 0) {
-    const next = [...entries];
-    next[idx] = { ...next[idx], text: next[idx].text + delta };
-    return next;
-  }
-  return [
-    ...entries,
-    {
-      id: `${key}_${Date.now()}`,
-      key,
-      kind,
-      threadId: event.threadId || null,
-      turnId: event.turnId || null,
-      text: delta,
-      title: kind === 'reasoning' ? '推理摘要' : kind === 'command' ? '命令输出' : 'Codex 回复',
-    },
-  ];
-}
-
 export function CodexTriageDrawer({
   open,
   onClose,
@@ -179,19 +161,28 @@ export function CodexTriageDrawer({
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [showAllThreads, setShowAllThreads] = useState(false);
 
-  // Live session state
-  const [activeThreadId, setActiveThreadId] = useState('');
-  const [activeTurnId, setActiveTurnId] = useState('');
-  const [turnRunning, setTurnRunning] = useState(false);
-  const [streamEntries, setStreamEntries] = useState([]);
-  const [pendingApprovals, setPendingApprovals] = useState([]);
+  // Live session state (reduced atomically for retry-safe dedup & convergence)
+  const [streamState, setStreamState] = useState(() => createInitialStreamState());
+  const {
+    activeThreadId,
+    activeTurnId,
+    turnRunning,
+    streamEntries,
+    pendingApprovals,
+    sessionError,
+    reconnectingNotice,
+  } = streamState;
   const [followUpText, setFollowUpText] = useState('');
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
-  const [sessionError, setSessionError] = useState('');
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   const cardRefs = useRef(new Map());
   const streamEndRef = useRef(null);
   const prevAnnotationIdsRef = useRef(new Set());
+  const lastFocusedKeyRef = useRef('');
+  const lastRepoPathRef = useRef(repo?.path || '');
+  const historyRequestIdRef = useRef(0);
+  const threadOptionsRef = useRef(new Map());
   const onRefreshRepoRef = useRef(onRefreshRepo);
   const onNotifyRef = useRef(onNotify);
 
@@ -208,6 +199,50 @@ export function CodexTriageDrawer({
       onNotifyRef.current(tone, message);
     }
   }, []);
+
+  const activeThreadStorageKey = `git-review-lite:codex-active-thread:${repo?.path || 'default-repo'}`;
+
+  const persistActiveThreadId = useCallback((threadId) => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        if (threadId) window.localStorage.setItem(activeThreadStorageKey, threadId);
+        else window.localStorage.removeItem(activeThreadStorageKey);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeThreadStorageKey]);
+
+  const loadThreadHistory = useCallback(async (threadId) => {
+    const trimmedId = threadId ? String(threadId).trim() : '';
+    if (!trimmedId || typeof codexClient?.threadHistory !== 'function') return;
+    const reqId = ++historyRequestIdRef.current;
+    setHistoryLoading(true);
+    try {
+      const history = await codexClient.threadHistory({ threadId: trimmedId, limit: 50 });
+      if (historyRequestIdRef.current !== reqId) return;
+      setStreamState((prev) => hydrateThreadHistory(prev, history));
+    } catch (error) {
+      if (historyRequestIdRef.current !== reqId) return;
+      notify('warning', `加载会话历史失败：${error?.message || '未知错误'}`);
+    } finally {
+      if (historyRequestIdRef.current === reqId) {
+        setHistoryLoading(false);
+      }
+    }
+  }, [notify]);
+
+  const selectActiveThread = useCallback((threadId, { hydrate = true } = {}) => {
+    const nextId = threadId ? String(threadId).trim() : '';
+    persistActiveThreadId(nextId);
+    setStreamState((prev) => switchActiveThread(prev, nextId));
+    if (hydrate && nextId) {
+      loadThreadHistory(nextId);
+    } else {
+      historyRequestIdRef.current += 1;
+      setHistoryLoading(false);
+    }
+  }, [loadThreadHistory, persistActiveThreadId]);
 
   const refreshStatus = useCallback(async () => {
     setStatusLoading(true);
@@ -239,12 +274,36 @@ export function CodexTriageDrawer({
     }
   }, [repo?.path]);
 
-  // Load status and threads when drawer opens or repo changes
+  // Load status and threads when drawer opens or repo changes; restore saved thread cleanly
   useEffect(() => {
+    const currentRepo = repo?.path || '';
+    if (lastRepoPathRef.current !== currentRepo) {
+      lastRepoPathRef.current = currentRepo;
+      historyRequestIdRef.current += 1;
+      setHistoryLoading(false);
+      setTargetThreadId('');
+      setStreamState((prev) => switchActiveThread(prev, ''));
+    }
     if (!open) return;
     refreshStatus();
     refreshThreads();
   }, [open, repo?.path, refreshStatus, refreshThreads]);
+
+  // Restore last active thread for this repo once on open after refresh/restart
+  useEffect(() => {
+    if (!open || activeThreadId) return;
+    let saved = '';
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        saved = window.localStorage.getItem(activeThreadStorageKey) || '';
+      }
+    } catch {
+      saved = '';
+    }
+    if (saved) {
+      selectActiveThread(saved, { hydrate: true });
+    }
+  }, [open, activeThreadId, activeThreadStorageKey, selectActiveThread]);
 
   // Subscribe to Codex live events on mount
   useEffect(() => {
@@ -253,113 +312,17 @@ export function CodexTriageDrawer({
       if (!event || typeof event !== 'object') return;
       const type = event.type;
 
-      if (type === 'turn-started') {
-        setTurnRunning(true);
-        setSessionError('');
-        if (event.threadId) setActiveThreadId(event.threadId);
-        if (event.turnId) setActiveTurnId(event.turnId);
-        return;
-      }
-
-      if (type === 'agent-delta') {
-        setStreamEntries((prev) => appendStreamDelta(prev, 'agent', event));
-        return;
-      }
-
-      if (type === 'reasoning-delta') {
-        setStreamEntries((prev) => appendStreamDelta(prev, 'reasoning', event));
-        return;
-      }
-
-      if (type === 'command-delta') {
-        setStreamEntries((prev) => appendStreamDelta(prev, 'command', event));
-        return;
-      }
-
-      if (type === 'file-change') {
-        setStreamEntries((prev) => {
-          const key = event.itemId || `fc:${event.turnId || 'active'}`;
-          const summary = event.summary || '文件变更';
-          const patch = typeof event.patch === 'string' ? event.patch : '';
-          const idx = prev.findIndex((entry) => entry.key === key && entry.kind === 'file-change');
-          const nextEntry = {
-            id: `${key}_${Date.now()}`,
-            key,
-            kind: 'file-change',
-            threadId: event.threadId || null,
-            turnId: event.turnId || null,
-            title: summary,
-            text: patch,
-          };
-          if (idx >= 0) {
-            const copy = [...prev];
-            copy[idx] = { ...copy[idx], ...nextEntry };
-            return copy;
-          }
-          return [...prev, nextEntry];
-        });
-        return;
-      }
-
-      if (type === 'approval-request') {
-        setPendingApprovals((prev) => {
-          if (prev.some((req) => req.requestId === event.requestId)) return prev;
-          return [...prev, event];
-        });
-        setActiveTab('session');
-        notify('warning', `Codex 请求授权：${event.title || event.kind || '操作确认'}`);
-        return;
-      }
+      setStreamState((prev) => {
+        const next = reduceCodexStreamEvent(prev, event);
+        if (type === 'approval-request' && next.pendingApprovals.length > prev.pendingApprovals.length) {
+          setActiveTab('session');
+          notify('warning', `Codex 请求授权：${event.title || event.kind || '操作确认'}`);
+        }
+        return next;
+      });
 
       if (type === 'turn-completed') {
-        setTurnRunning(false);
-        setActiveTurnId('');
-        if (event.error) {
-          const msg = typeof event.error === 'string' ? event.error : event.error?.message || '执行失败';
-          setSessionError(msg);
-          setStreamEntries((prev) => [
-            ...prev,
-            {
-              id: `err_${Date.now()}`,
-              key: `err_${Date.now()}`,
-              kind: 'error',
-              title: '执行异常',
-              text: msg,
-            },
-          ]);
-        } else {
-          const rawStatus = event.status;
-          const statusText = rawStatus && typeof rawStatus === 'object'
-            ? rawStatus.type || ''
-            : String(rawStatus || '');
-          setStreamEntries((prev) => [
-            ...prev,
-            {
-              id: `done_${Date.now()}`,
-              key: `done_${Date.now()}`,
-              kind: 'status',
-              title: statusText ? `回合结束（${statusText}）` : '回合已完成',
-              text: '',
-            },
-          ]);
-        }
         onRefreshRepoRef.current?.();
-        return;
-      }
-
-      if (type === 'error') {
-        const msg = event.message || 'Codex 返回错误';
-        setSessionError(msg);
-        setStreamEntries((prev) => [
-          ...prev,
-          {
-            id: `err_${Date.now()}`,
-            key: `err_${Date.now()}`,
-            kind: 'error',
-            title: '错误',
-            text: msg,
-          },
-        ]);
       }
     });
     return () => {
@@ -393,21 +356,28 @@ export function CodexTriageDrawer({
     }
   }, [activeTab, streamEntries]);
 
-  // Focus requested annotation card when focusAnnotationId changes
+  // Focus requested annotation card ONLY when drawer opens for a new focusAnnotationId
   useEffect(() => {
-    if (!open || !focusAnnotationId) return;
+    if (!open) {
+      lastFocusedKeyRef.current = '';
+      return;
+    }
+    if (!focusAnnotationId) return;
+    const focusKey = `${open ? '1' : '0'}:${focusAnnotationId}`;
+    if (lastFocusedKeyRef.current === focusKey) return;
+
     const target = annotations.find((item) => item.id === focusAnnotationId);
     if (!target) return;
+
+    lastFocusedKeyRef.current = focusKey;
     setActiveTab('queue');
     setHighlightedId(target.id);
-    if (tagFilter !== 'all' && target.tag !== tagFilter) {
-      setTagFilter('all');
-    }
-    if (statusFilter === 'active' && target.status === 'resolved') {
-      setStatusFilter('all');
-    } else if (statusFilter === 'resolved' && target.status !== 'resolved') {
-      setStatusFilter('all');
-    }
+    setTagFilter((prev) => (prev !== 'all' && target.tag !== prev ? 'all' : prev));
+    setStatusFilter((prev) => {
+      if (prev === 'active' && target.status === 'resolved') return 'all';
+      if (prev === 'resolved' && target.status !== 'resolved') return 'all';
+      return prev;
+    });
     if (target.status !== 'resolved') {
       setSelectedIds((prev) => new Set([...prev, target.id]));
     }
@@ -418,7 +388,7 @@ export function CodexTriageDrawer({
       }
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [open, focusAnnotationId, annotations, tagFilter, statusFilter]);
+  }, [open, focusAnnotationId, annotations]);
 
   const modelOptions = useMemo(() => {
     const raw = Array.isArray(codexStatus?.models) ? codexStatus.models : [];
@@ -589,6 +559,7 @@ export function CodexTriageDrawer({
       return;
     }
     const modeMeta = getDispatchModeMeta(dispatchMode);
+    const effectiveModel = selectedModel || codexStatus?.defaultModel || undefined;
     const prompt = compileTriagePrompt({
       repo,
       scopeLabel,
@@ -598,41 +569,67 @@ export function CodexTriageDrawer({
     });
 
     setDispatching(true);
-    setSessionError('');
+    setStreamState((prev) => ({
+      ...prev,
+      sessionError: '',
+      reconnectingNotice: '',
+    }));
     try {
       const result = await codexClient.dispatch({
         repoRoot: repo.path,
         prompt,
         threadId: targetThreadId || undefined,
         mode: dispatchMode,
-        model: selectedModel || undefined,
+        model: effectiveModel,
         sandbox: modeMeta.sandbox,
         approvalPolicy: modeMeta.approvalPolicy,
         openDesktop,
       });
       const resolvedThreadId = result?.threadId || targetThreadId || '';
+      if (resolvedThreadId) {
+        threadOptionsRef.current.set(resolvedThreadId, {
+          sandbox: modeMeta.sandbox,
+          approvalPolicy: modeMeta.approvalPolicy,
+          model: effectiveModel,
+        });
+      }
       const ids = selectedAnnotations.map((item) => item.id);
       const next = markAnnotationsDispatched(annotations, ids, resolvedThreadId);
       onAnnotationsChange?.(next);
 
       if (resolvedThreadId) {
-        setActiveThreadId(resolvedThreadId);
         setTargetThreadId(resolvedThreadId);
+        persistActiveThreadId(resolvedThreadId);
       }
-      if (result?.turnId) {
-        setActiveTurnId(result.turnId);
-        setTurnRunning(true);
+      const dispatchIntoDifferentThread = Boolean(
+        resolvedThreadId && activeThreadId && resolvedThreadId !== activeThreadId
+      );
+      setStreamState((prev) => {
+        const base = dispatchIntoDifferentThread
+          ? switchActiveThread(prev, resolvedThreadId)
+          : prev;
+        return {
+          ...base,
+          activeThreadId: resolvedThreadId || base.activeThreadId,
+          activeTurnId: result?.turnId || base.activeTurnId,
+          turnRunning: Boolean(result?.turnId) || base.turnRunning,
+          streamEntries: [
+            ...base.streamEntries,
+            {
+              id: `dispatch_${result?.turnId || Date.now()}`,
+              key: `dispatch:${result?.turnId || Date.now()}`,
+              kind: 'status',
+              threadId: resolvedThreadId || null,
+              turnId: result?.turnId || null,
+              title: `已派发 ${ids.length} 条标注（${modeMeta.label}）`,
+              text: resolvedThreadId ? `会话：${resolvedThreadId}` : '',
+            },
+          ],
+        };
+      });
+      if (resolvedThreadId && targetThreadId && (dispatchIntoDifferentThread || streamEntries.length === 0)) {
+        loadThreadHistory(resolvedThreadId);
       }
-      setStreamEntries((prev) => [
-        ...prev,
-        {
-          id: `dispatch_${Date.now()}`,
-          key: `dispatch_${Date.now()}`,
-          kind: 'status',
-          title: `已派发 ${ids.length} 条标注（${modeMeta.label}）`,
-          text: resolvedThreadId ? `会话：${resolvedThreadId}` : '',
-        },
-      ]);
       setActiveTab('session');
       refreshThreads();
       if (openDesktop && result?.openedDesktop) {
@@ -642,7 +639,7 @@ export function CodexTriageDrawer({
       }
     } catch (error) {
       const msg = error?.message || '派发到 Codex 失败';
-      setSessionError(msg);
+      setStreamState((prev) => ({ ...prev, sessionError: msg }));
       notify('danger', msg);
     } finally {
       setDispatching(false);
@@ -655,8 +652,13 @@ export function CodexTriageDrawer({
     extraInstructions,
     targetThreadId,
     selectedModel,
+    codexStatus?.defaultModel,
     annotations,
     onAnnotationsChange,
+    activeThreadId,
+    streamEntries.length,
+    persistActiveThreadId,
+    loadThreadHistory,
     refreshThreads,
     notify,
   ]);
@@ -676,7 +678,10 @@ export function CodexTriageDrawer({
   const handleRespondApproval = useCallback(async (requestId, decision) => {
     try {
       await codexClient.respondApproval({ requestId, decision });
-      setPendingApprovals((prev) => prev.filter((item) => item.requestId !== requestId));
+      setStreamState((prev) => ({
+        ...prev,
+        pendingApprovals: prev.pendingApprovals.filter((item) => item.requestId !== requestId),
+      }));
       const label = decision === 'accept' ? '已允许一次' : decision === 'acceptForSession' ? '已本会话允许' : '已拒绝';
       notify('info', label);
     } catch (error) {
@@ -691,7 +696,11 @@ export function CodexTriageDrawer({
         threadId: activeThreadId,
         turnId: activeTurnId || undefined,
       });
-      setTurnRunning(false);
+      setStreamState((prev) => ({
+        ...prev,
+        turnRunning: false,
+        reconnectingNotice: '',
+      }));
       notify('info', '已请求停止当前回合');
     } catch (error) {
       notify('danger', error?.message || '停止失败');
@@ -705,37 +714,53 @@ export function CodexTriageDrawer({
       notify('warning', '请先派发或选择一个会话');
       return;
     }
+    const savedOpts = threadOptionsRef.current.get(activeThreadId);
+    const modeMeta = getDispatchModeMeta(dispatchMode);
+    const effectiveModel = selectedModel || savedOpts?.model || codexStatus?.defaultModel || undefined;
+    const sandbox = savedOpts?.sandbox || modeMeta.sandbox;
+    const approvalPolicy = savedOpts?.approvalPolicy || modeMeta.approvalPolicy;
+
     setSendingFollowUp(true);
-    setSessionError('');
+    setStreamState((prev) => ({
+      ...prev,
+      sessionError: '',
+      reconnectingNotice: '',
+    }));
     try {
       const result = await codexClient.sendFollowUp({
         repoRoot: repo?.path,
         threadId: activeThreadId,
         text,
+        model: effectiveModel,
+        sandbox,
+        approvalPolicy,
       });
       setFollowUpText('');
-      if (result?.turnId) {
-        setActiveTurnId(result.turnId);
-        setTurnRunning(true);
-      }
-      setStreamEntries((prev) => [
+      setStreamState((prev) => ({
         ...prev,
-        {
-          id: `user_${Date.now()}`,
-          key: `user_${Date.now()}`,
-          kind: 'user',
-          title: '追问',
-          text,
-        },
-      ]);
+        activeTurnId: result?.turnId || prev.activeTurnId,
+        turnRunning: Boolean(result?.turnId) || prev.turnRunning,
+        streamEntries: [
+          ...prev.streamEntries,
+          {
+            id: `user_${result?.turnId || Date.now()}`,
+            key: `user:${result?.turnId || Date.now()}`,
+            kind: 'user',
+            threadId: activeThreadId,
+            turnId: result?.turnId || null,
+            title: '追问',
+            text,
+          },
+        ],
+      }));
     } catch (error) {
       const msg = error?.message || '发送追问失败';
-      setSessionError(msg);
+      setStreamState((prev) => ({ ...prev, sessionError: msg }));
       notify('danger', msg);
     } finally {
       setSendingFollowUp(false);
     }
-  }, [followUpText, activeThreadId, repo?.path, notify]);
+  }, [followUpText, activeThreadId, repo?.path, dispatchMode, selectedModel, codexStatus?.defaultModel, notify]);
 
   if (!open) return null;
 
@@ -770,6 +795,7 @@ export function CodexTriageDrawer({
             onClick={() => {
               refreshStatus();
               refreshThreads();
+              if (activeThreadId) loadThreadHistory(activeThreadId);
             }}
             disabled={statusLoading}
             aria-label="刷新 Codex 状态"
@@ -1031,7 +1057,7 @@ export function CodexTriageDrawer({
                               type="button"
                               className="triage-thread-pill"
                               onClick={() => {
-                                setActiveThreadId(item.threadId);
+                                selectActiveThread(item.threadId);
                                 setActiveTab('session');
                               }}
                               title="查看关联 Codex 会话"
@@ -1068,6 +1094,11 @@ export function CodexTriageDrawer({
             {!isCodexReady && !statusLoading ? (
               <Alert tone="warning" title="未检测到本地 Codex CLI">
                 {codexStatus?.error || '仍可复制 Prompt，或确认本机已安装 codex。'}
+              </Alert>
+            ) : null}
+            {codexStatus?.modelMismatchWarning && !selectedModel ? (
+              <Alert tone="warning" title="已自动回退到可用模型">
+                {codexStatus.modelMismatchWarning}
               </Alert>
             ) : null}
             <div className="triage-footer-grid">
@@ -1178,51 +1209,71 @@ export function CodexTriageDrawer({
                   停止
                 </Button>
               ) : null}
+              {activeThreadId ? (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={historyLoading}
+                  onClick={() => loadThreadHistory(activeThreadId)}
+                >
+                  {historyLoading ? '加载中…' : '刷新历史'}
+                </Button>
+              ) : null}
               <Button size="xs" variant="quiet" onClick={() => onRefreshRepo?.()}>
                 刷新 Diff
               </Button>
             </div>
           </div>
 
-          <div className="triage-body">
-            {pendingApprovals.length > 0 ? (
-              <div className="triage-approval-list">
-                {pendingApprovals.map((req) => (
-                  <div key={req.requestId} className="triage-approval-card" role="alert">
-                    <div className="triage-approval-title">
-                      <Badge tone="warning">
-                        {req.kind === 'file-change' ? '文件修改授权' : req.kind === 'permissions' ? '权限请求' : '命令执行授权'}
-                      </Badge>
-                      <strong>{req.title || '需要你的确认'}</strong>
-                    </div>
-                    {req.detail ? (
-                      <pre className="triage-approval-detail">{String(req.detail)}</pre>
+          {pendingApprovals.length > 0 ? (
+            <div className="triage-approval-list">
+              {pendingApprovals.map((req) => (
+                <div key={req.requestId} className="triage-approval-card" role="alert">
+                  <div className="triage-approval-title">
+                    <Badge tone="warning">
+                      {req.kind === 'file-change' ? '文件修改授权' : req.kind === 'permissions' ? '权限请求' : '命令执行授权'}
+                    </Badge>
+                    {req.threadId ? (
+                      <Badge tone="neutral">{String(req.threadId).slice(0, 12)}</Badge>
                     ) : null}
-                    <div className="triage-approval-actions">
-                      <Button
-                        size="xs"
-                        variant="primary"
-                        onClick={() => handleRespondApproval(req.requestId, 'accept')}
-                      >
-                        允许一次
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="secondary"
-                        onClick={() => handleRespondApproval(req.requestId, 'acceptForSession')}
-                      >
-                        本会话允许
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="danger"
-                        onClick={() => handleRespondApproval(req.requestId, 'decline')}
-                      >
-                        拒绝
-                      </Button>
-                    </div>
+                    <strong>{req.title || '需要你的确认'}</strong>
                   </div>
-                ))}
+                  {req.detail ? (
+                    <pre className="triage-approval-detail">{String(req.detail)}</pre>
+                  ) : null}
+                  <div className="triage-approval-actions">
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      onClick={() => handleRespondApproval(req.requestId, 'accept')}
+                    >
+                      允许一次
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => handleRespondApproval(req.requestId, 'acceptForSession')}
+                    >
+                      本会话允许
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="danger"
+                      onClick={() => handleRespondApproval(req.requestId, 'decline')}
+                    >
+                      拒绝
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="triage-body">
+            {reconnectingNotice ? (
+              <div className="triage-reconnecting-bar" role="status">
+                <Spinner size="sm" decorative />
+                <span>{reconnectingNotice}</span>
               </div>
             ) : null}
 
@@ -1231,7 +1282,11 @@ export function CodexTriageDrawer({
             ) : null}
 
             <div className="triage-stream">
-              {streamEntries.length === 0 ? (
+              {historyLoading && streamEntries.length === 0 ? (
+                <div className="triage-loading-row">
+                  <Spinner size="sm" label="正在加载会话历史…" />
+                </div>
+              ) : streamEntries.length === 0 ? (
                 <Empty
                   title="等待 Codex 输出"
                   description="从「标注队列」派发任务后，推理摘要、回复与变更会在此实时显示"
@@ -1370,6 +1425,7 @@ export function CodexTriageDrawer({
                       <div className="triage-thread-badges">
                         {thread.matchesRepo ? <Badge tone="success">当前仓库</Badge> : null}
                         {isTarget ? <Badge tone="info">派发目标</Badge> : null}
+                        <Badge tone="neutral">{String(thread.id || '').slice(0, 12)}</Badge>
                       </div>
                       <span className="triage-thread-time">
                         {formatRelativeTime(thread.updatedAt || thread.recencyAt)}
@@ -1396,7 +1452,7 @@ export function CodexTriageDrawer({
                         size="xs"
                         variant="quiet"
                         onClick={() => {
-                          setActiveThreadId(thread.id);
+                          selectActiveThread(thread.id);
                           setTargetThreadId(thread.id);
                           setActiveTab('session');
                         }}

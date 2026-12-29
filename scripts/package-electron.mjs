@@ -6,26 +6,37 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 const version = String(pkg.version || '0.4.0');
-const electronDist = path.join(root, 'node_modules/electron/dist');
+const electronDist = process.env.ELECTRON_DIST_DIR
+  ? path.resolve(process.env.ELECTRON_DIST_DIR)
+  : path.join(root, 'node_modules/electron/dist');
+
+const expectedBinary = process.platform === 'darwin'
+  ? path.join(electronDist, 'Electron.app')
+  : path.join(electronDist, 'electron.exe');
 
 try {
-  await access(electronDist);
+  await access(expectedBinary);
 } catch {
   throw new Error(
-    `Electron binary not found at ${electronDist}. Run "node node_modules/electron/install.js" first.`
+    `Electron binary not found at ${expectedBinary}. Run "node node_modules/electron/install.js" (or set ELECTRON_DIST_DIR) first.`
   );
 }
 
 async function copyAppSources(appDir) {
   await mkdir(appDir, { recursive: true });
-  await cp(path.join(root, 'electron'), path.join(appDir, 'electron'), { recursive: true });
+  await cp(path.join(root, 'electron'), path.join(appDir, 'electron'), {
+    recursive: true,
+    filter: (src) => !src.endsWith('.test.mjs'),
+  });
   await cp(path.join(root, 'renderer', 'dist'), path.join(appDir, 'renderer', 'dist'), { recursive: true });
   await cp(path.join(root, 'package.json'), path.join(appDir, 'package.json'));
 }
 
 if (process.platform === 'darwin') {
   const source = path.join(electronDist, 'Electron.app');
-  const target = path.join(root, 'bin/GitReviewLite.app');
+  const target = process.env.PACKAGE_OUT_DIR
+    ? path.resolve(process.env.PACKAGE_OUT_DIR)
+    : path.join(root, 'bin/GitReviewLite.app');
   await rm(target, { recursive: true, force: true });
   await mkdir(path.dirname(target), { recursive: true });
   execFileSync('/usr/bin/ditto', [source, target]);
@@ -39,7 +50,9 @@ if (process.platform === 'darwin') {
   execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleVersion', '-string', version, plistPath]);
   console.log(target);
 } else if (process.platform === 'win32') {
-  const target = path.join(root, 'bin/GitReviewLite-win32-x64');
+  const target = process.env.PACKAGE_OUT_DIR
+    ? path.resolve(process.env.PACKAGE_OUT_DIR)
+    : path.join(root, 'bin/GitReviewLite-win32-x64');
   await rm(target, { recursive: true, force: true });
   await mkdir(path.dirname(target), { recursive: true });
   await cp(electronDist, target, { recursive: true });

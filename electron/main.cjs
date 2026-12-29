@@ -9,6 +9,10 @@ const codexService = require('./codex-service.cjs');
 
 const MEDIA_SCHEME = 'git-review-media';
 
+if (process.env.GIT_REVIEW_USER_DATA && process.env.GIT_REVIEW_USER_DATA.trim()) {
+  app.setPath('userData', path.resolve(process.env.GIT_REVIEW_USER_DATA.trim()));
+}
+
 protocol.registerSchemesAsPrivileged([
   {
     scheme: MEDIA_SCHEME,
@@ -58,8 +62,16 @@ function loadStoredRepository() {
     repositoryPath = '';
     recentRepositories = [];
   }
+  const envRepo = process.env.GIT_REVIEW_REPO ? process.env.GIT_REVIEW_REPO.trim() : '';
+  if (envRepo) {
+    try {
+      repositoryPath = gitService.resolveRepoRoot(envRepo);
+    } catch {
+      // Ignore invalid override and keep fallback
+    }
+  }
   if (!repositoryPath) {
-    const fallbackCandidate = process.env.GIT_REVIEW_REPO || process.cwd();
+    const fallbackCandidate = process.cwd();
     if (fallbackCandidate) {
       try {
         repositoryPath = gitService.resolveRepoRoot(fallbackCandidate);
@@ -244,6 +256,10 @@ function registerIpc() {
     return codexService.listThreads(opts?.repoRoot || repositoryPath || '', opts?.limit);
   });
 
+  ipcMain.handle('codex-thread-history', (_event, payload = {}) => {
+    return codexService.getThreadHistory(payload?.threadId, { limit: payload?.limit });
+  });
+
   ipcMain.handle('codex-dispatch', (_event, payload = {}) => {
     return codexService.dispatchTask({
       ...payload,
@@ -276,6 +292,10 @@ function registerIpc() {
       repoRoot: payload?.repoRoot || repositoryPath || '',
       openUrlFn: (url) => shell.openExternal(url),
     });
+  });
+
+  ipcMain.handle('codex-events-since', (_event, lastSeq = 0) => {
+    return codexService.getEventsSince(lastSeq);
   });
 }
 

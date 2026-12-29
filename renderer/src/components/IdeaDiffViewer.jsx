@@ -772,58 +772,6 @@ export default function IdeaDiffViewer({
     [onAddAnnotation]
   );
 
-  const openQuickAnnotateForActiveBlock = useCallback(() => {
-    if (!onAddAnnotation || !diff?.path) return;
-    if (activeChangeBlock) {
-      const hasRight = Array.isArray(activeChangeBlock.rightLines) && activeChangeBlock.rightLines.length > 0;
-      const side = hasRight ? 'right' : 'left';
-      const lines = hasRight ? activeChangeBlock.rightLines : activeChangeBlock.leftLines;
-      const lineStart = lines?.[0]?.number ?? null;
-      const lineEnd = lines?.[lines.length - 1]?.number ?? lineStart;
-      openQuickAnnotate({
-        filePath: diff.path,
-        lineStart,
-        lineEnd,
-        side,
-        codeExcerpt: buildBlockExcerpt(activeChangeBlock, side),
-        anchorEvent: null,
-      });
-      return;
-    }
-    openQuickAnnotate({
-      filePath: diff.path,
-      lineStart: null,
-      lineEnd: null,
-      side: 'right',
-      codeExcerpt: '',
-      anchorEvent: null,
-    });
-  }, [activeChangeBlock, diff?.path, onAddAnnotation, openQuickAnnotate]);
-
-  const submitQuickAnnotate = useCallback(
-    (openTriageAfter = false) => {
-      if (!quickAnnotate || !onAddAnnotation) return;
-      const created = onAddAnnotation({
-        filePath: quickAnnotate.filePath,
-        lineStart: quickAnnotate.lineStart,
-        lineEnd: quickAnnotate.lineEnd,
-        side: quickAnnotate.side,
-        codeExcerpt: quickAnnotate.codeExcerpt,
-        tag: quickAnnotate.tag,
-        severity: quickAnnotate.severity,
-        action: quickAnnotate.action,
-        body: quickAnnotate.body.trim(),
-      });
-      setQuickAnnotate(null);
-      if (openTriageAfter) {
-        onOpenTriage?.(created?.id || null);
-      } else {
-        showNotice('已添加到 Codex Triage 队列');
-      }
-    },
-    [onAddAnnotation, onOpenTriage, quickAnnotate, showNotice]
-  );
-
   const showNotice = useCallback((text) => {
     setNotice(text);
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -958,6 +906,58 @@ export default function IdeaDiffViewer({
     changeBlocks.length > 0
       ? changeBlocks[clamp(activeChangeIdx, 0, changeBlocks.length - 1)]
       : null;
+
+  const openQuickAnnotateForActiveBlock = useCallback(() => {
+    if (!onAddAnnotation || !diff?.path) return;
+    if (activeChangeBlock) {
+      const hasRight = Array.isArray(activeChangeBlock.rightLines) && activeChangeBlock.rightLines.length > 0;
+      const side = hasRight ? 'right' : 'left';
+      const lines = hasRight ? activeChangeBlock.rightLines : activeChangeBlock.leftLines;
+      const lineStart = lines?.[0]?.number ?? null;
+      const lineEnd = lines?.[lines.length - 1]?.number ?? lineStart;
+      openQuickAnnotate({
+        filePath: diff.path,
+        lineStart,
+        lineEnd,
+        side,
+        codeExcerpt: buildBlockExcerpt(activeChangeBlock, side),
+        anchorEvent: null,
+      });
+      return;
+    }
+    openQuickAnnotate({
+      filePath: diff.path,
+      lineStart: null,
+      lineEnd: null,
+      side: 'right',
+      codeExcerpt: '',
+      anchorEvent: null,
+    });
+  }, [activeChangeBlock, diff?.path, onAddAnnotation, openQuickAnnotate]);
+
+  const submitQuickAnnotate = useCallback(
+    (openTriageAfter = false) => {
+      if (!quickAnnotate || !onAddAnnotation) return;
+      const created = onAddAnnotation({
+        filePath: quickAnnotate.filePath,
+        lineStart: quickAnnotate.lineStart,
+        lineEnd: quickAnnotate.lineEnd,
+        side: quickAnnotate.side,
+        codeExcerpt: quickAnnotate.codeExcerpt,
+        tag: quickAnnotate.tag,
+        severity: quickAnnotate.severity,
+        action: quickAnnotate.action,
+        body: quickAnnotate.body.trim(),
+      });
+      setQuickAnnotate(null);
+      if (openTriageAfter) {
+        onOpenTriage?.(created?.id || null);
+      } else {
+        showNotice('已添加到 Codex Triage 队列');
+      }
+    },
+    [onAddAnnotation, onOpenTriage, quickAnnotate, showNotice]
+  );
 
   const intralineMap = useMemo(
     () => buildIntralineMap(displayBlocks, showIntraline),

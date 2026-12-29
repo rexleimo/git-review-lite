@@ -6,9 +6,19 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+let appVersion = '0.5.1';
+try {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  if (typeof pkg?.version === 'string' && pkg.version.trim()) {
+    appVersion = pkg.version.trim();
+  }
+} catch {
+  // Keep fallback version
+}
+
 const CLIENT_INFO = {
   name: 'git-review-lite',
-  version: '0.5.0',
+  version: appVersion,
 };
 
 const VALID_APPROVAL_DECISIONS = new Set(['accept', 'acceptForSession', 'decline']);
@@ -414,6 +424,136 @@ function normalizeModels(raw) {
     .filter((m) => m.id);
 }
 
+function extractUserMessageText(item) {
+  if (!item || typeof item !== 'object') return '';
+  if (typeof item.text === 'string' && item.text.trim()) return item.text;
+  if (Array.isArray(item.content)) {
+    return item.content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && part.type === 'text' && typeof part.text === 'string') return part.text;
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
+function extractReasoningText(item) {
+  if (!item || typeof item !== 'object') return '';
+  const parts = [];
+  if (Array.isArray(item.summary)) {
+    for (const s of item.summary) {
+      if (typeof s === 'string' && s.trim()) parts.push(s.trim());
+    }
+  } else if (typeof item.summary === 'string' && item.summary.trim()) {
+    parts.push(item.summary.trim());
+  }
+  if (Array.isArray(item.content)) {
+    for (const c of item.content) {
+      if (typeof c === 'string' && c.trim()) parts.push(c.trim());
+      else if (c && typeof c.text === 'string' && c.text.trim()) parts.push(c.text.trim());
+    }
+  } else if (typeof item.content === 'string' && item.content.trim()) {
+    parts.push(item.content.trim());
+  }
+  return parts.join('\n');
+}
+
+function normalizeHistoryError(err) {
+  if (!err) return null;
+  if (typeof err === 'string') return err;
+  if (typeof err.message === 'string' && err.message) return err.message;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+function normalizeHistoryItem(item) {
+  if (!item || typeof item !== 'object') return null;
+  const type = item.type;
+  const id = item.id || '';
+
+  if (type === 'userMessage') {
+    const text = extractUserMessageText(item);
+    return text ? { id, type: 'userMessage', text } : null;
+  }
+
+  if (type === 'agentMessage') {
+    const text = typeof item.text === 'string' ? item.text : '';
+    return text ? { id, type: 'agentMessage', text } : null;
+  }
+
+  if (type === 'reasoning') {
+    const text = extractReasoningText(item);
+    return text ? { id, type: 'reasoning', text } : null;
+  }
+
+  if (type === 'commandExecution') {
+    const title = Array.isArray(item.command) ? item.command.join(' ') : (item.command || '命令输出');
+    const text = typeof item.output === 'string' ? item.output : (typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : '');
+    if (!title && !text) return null;
+    return { id, type: 'commandExecution', title, text };
+  }
+
+  if (type === 'fileChange') {
+    const summary = Array.isArray(item.changes)
+      ? item.changes.map((c) => c?.path).filter(Boolean).join(', ')
+      : '';
+    const title = item.summary || summary || '文件变更';
+    const text = typeof item.patch === 'string' ? item.patch : (typeof item.diff === 'string' ? item.diff : '');
+    return { id, type: 'fileChange', title, text };
+  }
+
+  return null;
+}
+
+function normalizeThreadHistory(threadId, rawResponse) {
+  const rawTurns = Array.isArray(rawResponse)
+    ? rawResponse
+    : Array.isArray(rawResponse?.data)
+      ? rawResponse.data
+      : Array.isArray(rawResponse?.thread?.turns)
+        ? rawResponse.thread.turns
+        : [];
+
+  const turnsCopy = [...rawTurns];
+  if (turnsCopy.length >= 2) {
+    const firstTs = toTimestampMs(turnsCopy[0]?.startedAt ?? turnsCopy[0]?.createdAt);
+    const lastTs = toTimestampMs(turnsCopy[turnsCopy.length - 1]?.startedAt ?? turnsCopy[turnsCopy.length - 1]?.createdAt);
+    if (firstTs > 0 && lastTs > 0 && firstTs > lastTs) {
+      turnsCopy.reverse();
+    }
+  }
+
+  const turns = turnsCopy.map((turn) => {
+    const rawStatus = turn?.status;
+    const status =
+      rawStatus && typeof rawStatus === 'object'
+        ? String(rawStatus.type || '')
+        : String(rawStatus || '');
+    const items = (Array.isArray(turn?.items) ? turn.items : [])
+      .map(normalizeHistoryItem)
+      .filter(Boolean);
+    return {
+      id: turn?.id || '',
+      status,
+      error: normalizeHistoryError(turn?.error),
+      startedAt: turn?.startedAt ?? null,
+      completedAt: turn?.completedAt ?? null,
+      items,
+    };
+  });
+
+  return {
+    threadId: threadId || rawResponse?.thread?.id || '',
+    turns,
+  };
+}
+
 function buildCodexDesktopUrl({ threadId, repoRoot, prompt } = {}) {
   const trimmedThreadId = threadId ? String(threadId).trim() : '';
   if (trimmedThreadId) {
@@ -512,7 +652,16 @@ function normalizeNotification(method, params) {
         p.error?.message ||
         p.message ||
         (typeof p.error === 'string' ? p.error : JSON.stringify(p));
-      return { type: 'error', message };
+      const willRetry = typeof p.willRetry === 'boolean' ? p.willRetry : undefined;
+      const errorInfo = p.error?.codexErrorInfo ?? p.codexErrorInfo ?? null;
+      return {
+        type: 'error',
+        threadId,
+        turnId,
+        message,
+        ...(willRetry !== undefined ? { willRetry } : {}),
+        ...(errorInfo !== null ? { errorInfo } : {}),
+      };
     }
 
     default:
@@ -577,6 +726,7 @@ class CodexAppServerClient extends EventEmitter {
     this._requestTimeoutMs = options.requestTimeoutMs || DEFAULT_REQUEST_TIMEOUT_MS;
     this._writer = options.stdin || null;
     this._reader = options.stdout || null;
+    this._usesExternalStreams = Boolean(options.stdin && options.stdout);
     this._child = null;
     this._buffer = '';
     this._stderrLines = [];
@@ -592,6 +742,7 @@ class CodexAppServerClient extends EventEmitter {
   attachStreams(writer, reader) {
     this._writer = writer;
     this._reader = reader;
+    this._usesExternalStreams = Boolean(writer && reader);
     this._buffer = '';
     this._readerAttached = false;
     this._attachReaderListeners(reader);
@@ -745,28 +896,35 @@ class CodexAppServerClient extends EventEmitter {
 
         child.on('error', (err) => {
           const wasConnected = this.connected;
+          const expected = this._shuttingDown;
           this.connected = false;
           this._child = null;
+          this._writer = null;
+          this._reader = null;
+          this._readerAttached = false;
+          this._buffer = '';
           this._connectPromise = null;
           this._rejectAllPending(err.message || 'Codex app-server 启动失败');
-          if (!this._shuttingDown && wasConnected) {
-            this.emit('event', { type: 'error', message: err.message || 'Codex app-server 异常退出' });
+          if (wasConnected || !expected) {
+            this.emit('disconnected', { code: null, signal: null, expected, error: err.message || null });
           }
         });
 
         child.on('exit', (code, signal) => {
           const wasConnected = this.connected;
+          const expected = this._shuttingDown;
           this.connected = false;
           this._child = null;
+          this._writer = null;
+          this._reader = null;
+          this._readerAttached = false;
+          this._buffer = '';
           this._connectPromise = null;
           const stderrTail = this._stderrLines.slice(-3).join(' | ');
           const suffix = stderrTail ? `: ${stderrTail}` : '';
           this._rejectAllPending(`Codex app-server 已退出 (code=${code}, signal=${signal})${suffix}`);
-          if (!this._shuttingDown && wasConnected && code !== 0) {
-            this.emit('event', {
-              type: 'error',
-              message: `Codex app-server 已退出 (code=${code})${suffix}`,
-            });
+          if (wasConnected || !expected) {
+            this.emit('disconnected', { code, signal, expected, error: suffix ? suffix.slice(2) : null });
           }
         });
       }
@@ -783,6 +941,7 @@ class CodexAppServerClient extends EventEmitter {
       });
 
       this.connected = true;
+      this.emit('connected', initResult);
       return initResult;
     })().catch((err) => {
       this._connectPromise = null;
@@ -803,6 +962,32 @@ class CodexAppServerClient extends EventEmitter {
   async listThreads(limit = 20) {
     const requestLimit = Math.max((Number(limit) || 20) * 2, 30);
     return this.request('thread/list', { limit: requestLimit });
+  }
+
+  async getThreadHistory(threadId, { limit = 50 } = {}) {
+    const trimmedId = threadId ? String(threadId).trim() : '';
+    if (!trimmedId) {
+      throw new Error('缺少 threadId');
+    }
+    const safeLimit = Number(limit) > 0 ? Math.min(Number(limit), 100) : 50;
+    try {
+      const res = await this.request('thread/turns/list', {
+        threadId: trimmedId,
+        limit: safeLimit,
+        sortDirection: 'asc',
+        itemsView: 'summary',
+      });
+      if (Array.isArray(res?.data)) {
+        return normalizeThreadHistory(trimmedId, res);
+      }
+    } catch {
+      // Fallback to thread/read below for older servers
+    }
+    const fallback = await this.request('thread/read', {
+      threadId: trimmedId,
+      includeTurns: true,
+    });
+    return normalizeThreadHistory(trimmedId, fallback);
   }
 
   async listModels() {
@@ -902,6 +1087,11 @@ class CodexAppServerClient extends EventEmitter {
     const child = this._child;
     this._child = null;
     this._readerAttached = false;
+    if (!this._usesExternalStreams) {
+      this._writer = null;
+      this._reader = null;
+      this._buffer = '';
+    }
     if (child && child.exitCode === null && !child.killed) {
       try {
         child.kill();
@@ -941,7 +1131,9 @@ async function getStatus(repoRoot = '') {
   }
 
   const version = getCodexVersion(spec);
+  let configModel = null;
   let defaultModel = null;
+  let modelMismatchWarning = null;
   let models = [];
   let error = null;
 
@@ -949,15 +1141,20 @@ async function getStatus(repoRoot = '') {
     await defaultClient.connect();
     try {
       const configRes = await defaultClient.readConfig();
-      defaultModel = configRes?.config?.model || configRes?.model || null;
+      configModel = configRes?.config?.model || configRes?.model || null;
+      defaultModel = configModel;
     } catch {
       // Config read is optional
     }
     try {
       const modelsRes = await defaultClient.listModels();
       models = normalizeModels(modelsRes);
+      const catalogDefault = models.find((m) => m.isDefault)?.id || models[0]?.id || null;
       if (!defaultModel) {
-        defaultModel = models.find((m) => m.isDefault)?.id || null;
+        defaultModel = catalogDefault;
+      } else if (models.length > 0 && !models.some((m) => m.id === defaultModel || m.model === defaultModel)) {
+        modelMismatchWarning = `config.toml 模型 "${configModel}" 不在当前账号可用模型列表中，已默认切换为 "${catalogDefault || defaultModel}"`;
+        defaultModel = catalogDefault || defaultModel;
       }
     } catch {
       // Model list is optional
@@ -973,7 +1170,9 @@ async function getStatus(repoRoot = '') {
     desktopAppAvailable,
     connected: defaultClient.connected,
     codexHome,
+    configModel,
     defaultModel,
+    modelMismatchWarning,
     models,
     repoRoot: repoRoot || '',
     error,
@@ -984,6 +1183,10 @@ async function listThreads(repoRoot = '', limit = 20) {
   const numericLimit = Number(limit) > 0 ? Number(limit) : 20;
   const res = await defaultClient.listThreads(numericLimit);
   return normalizeThreadList(res, repoRoot, numericLimit);
+}
+
+async function getThreadHistory(threadId, options = {}) {
+  return defaultClient.getThreadHistory(threadId, options);
 }
 
 function openUrlViaOs(url) {
@@ -1150,14 +1353,67 @@ function interruptTurn({ threadId, turnId } = {}) {
   return defaultClient.interruptTurn({ threadId, turnId });
 }
 
+const MAX_EVENT_HISTORY = 500;
+let eventSeq = 0;
+const eventHistory = [];
+const eventListeners = new Set();
+
+function recordAndBroadcastEvent(ev) {
+  const stamped = { ...ev, seq: ++eventSeq };
+  eventHistory.push(stamped);
+  if (eventHistory.length > MAX_EVENT_HISTORY) {
+    eventHistory.splice(0, eventHistory.length - MAX_EVENT_HISTORY);
+  }
+  for (const listener of eventListeners) {
+    try {
+      listener(stamped);
+    } catch {
+      // Isolate failing listener from others
+    }
+  }
+}
+
+let needsReconnectOpenNotice = false;
+
+defaultClient.on('event', recordAndBroadcastEvent);
+defaultClient.on('disconnected', ({ expected } = {}) => {
+  activeThreads.clear();
+  if (!expected) {
+    needsReconnectOpenNotice = true;
+    recordAndBroadcastEvent({
+      type: 'connection',
+      state: 'reconnecting',
+      message: 'Codex 后台进程意外退出，下次请求将自动重连并恢复会话…',
+    });
+  }
+});
+defaultClient.on('connected', () => {
+  if (needsReconnectOpenNotice) {
+    needsReconnectOpenNotice = false;
+    recordAndBroadcastEvent({
+      type: 'connection',
+      state: 'open',
+    });
+  }
+});
+
+function getEventsSince(lastSeq = 0) {
+  const cursor = Number(lastSeq);
+  if (!Number.isFinite(cursor) || cursor < 0 || cursor >= eventSeq) {
+    return [];
+  }
+  return eventHistory.filter((ev) => ev.seq > cursor);
+}
+
 function onEvent(listener) {
   if (typeof listener !== 'function') return () => {};
-  defaultClient.on('event', listener);
-  return () => defaultClient.off('event', listener);
+  eventListeners.add(listener);
+  return () => eventListeners.delete(listener);
 }
 
 function shutdown() {
   activeThreads.clear();
+  eventHistory.length = 0;
   defaultClient.shutdown();
 }
 
@@ -1168,13 +1424,16 @@ module.exports = {
   buildCodexDesktopUrl,
   normalizeRepoPath,
   normalizeThreadList,
+  normalizeThreadHistory,
   getStatus,
   listThreads,
+  getThreadHistory,
   dispatchTask,
   sendFollowUp,
   respondApproval,
   interruptTurn,
   openInCodexDesktop,
+  getEventsSince,
   onEvent,
   shutdown,
 };
