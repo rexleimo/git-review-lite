@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GitReviewLite: 为 AI 编程时代打造的狂野三栏审查台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='1' y='1' width='30' height='30' fill='%23FFD43B' stroke='%23141412' stroke-width='2.5'/%3E%3Ctext x='16' y='21' font-family='sans-serif' font-size='13' font-weight='900' text-anchor='middle' fill='%23141412'%3EGR%3C/text%3E%3C/svg%3E">
+  <meta name="description" content="Codex 与 Claude 改完十几个文件后，用 JetBrains IDEA 风格三栏 Diff、GitHub Desktop 常规 Git 节奏和多格式直览器一次看清全部产物。">
+  <link rel="canonical" href="https://git.rexai.top/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://git.rexai.top/">
+  <meta property="og:title" content="GitReviewLite: 为 AI 编程时代打造的狂野三栏审查台">
+  <meta property="og:description" content="Codex 与 Claude 改完十几个文件后，用 JetBrains IDEA 风格三栏 Diff、GitHub Desktop 常规 Git 节奏和多格式直览器一次看清全部产物。">
+  <meta property="og:image" content="https://git.rexai.top/assets/hero-3col-diff.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="GitReviewLite: 为 AI 编程时代打造的狂野三栏审查台">
+  <meta name="twitter:description" content="Codex 与 Claude 改完十几个文件后，用 JetBrains IDEA 风格三栏 Diff、GitHub Desktop 常规 Git 节奏和多格式直览器一次看清全部产物。">
+  <meta name="twitter:image" content="https://git.rexai.top/assets/hero-3col-diff.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+SC:wght@500;700;900&family=Space+Grotesk:wght@500;700&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+
+  <header class="site-nav">
+    <div class="container nav-inner">
+      <a class="wordmark" href="#top">
+        <span class="wordmark-mark" aria-hidden="true">GR</span>
+        <span>GitReviewLite</span>
+      </a>
+
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#demo">实机宣传片</a>
+        <a href="#why">痛点对比</a>
+        <a href="#workbench">核心工作台</a>
+        <a href="#formats">多格式直览</a>
+        <a href="#install">本地运行</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button id="theme-toggle" type="button" class="btn btn-sm btn-secondary" aria-pressed="false" aria-label="切换深浅色主题">深色</button>
+        <a class="btn btn-sm btn-ghost btn-hide-mobile" href="https://github.com/rexleimo/git-review-lite" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="btn btn-sm btn-primary" href="#install">本地运行</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="top" class="hero">
+      <div class="hero-graffiti-bg" aria-hidden="true">
+        <img src="./assets/graffiti-hero-backdrop.jpg" alt="" fetchpriority="high">
+      </div>
+      <div class="hero-scrim" aria-hidden="true"></div>
+
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1 class="hero-title">为 AI 写出的代码，留一张狂野干净的审查台</h1>
+          <p class="hero-lede">Codex 与 Claude 几秒改完十几个文件。这里保留 IDEA 三栏 Diff 与 GitHub Desktop 节奏，只看差异、不装编辑器。</p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#install">三行命令运行</a>
+            <a class="btn btn-secondary" href="#demo">看实机宣传片</a>
+          </div>
+        </div>
+
+        <div class="hero-stage">
+          <figure class="product-frame" data-slot="hero" data-kind="product">
+            <img id="hero-shot" src="./assets/hero-3col-diff.png" alt="GitReviewLite 亮色三栏全景 Diff 工作台，显示双向采纳漏斗与目录树" fetchpriority="high">
+          </figure>
+          <div class="hero-switcher">
+            <div class="toggle-pair" role="group" aria-label="切换主图明暗模式">
+              <button type="button" class="btn-control" data-hero-src="./assets/hero-3col-diff.png" data-hero-alt="GitReviewLite 亮色三栏全景 Diff 工作台，显示双向采纳漏斗与目录树" data-hero-caption="亮色三栏全景视图，左右双向采纳与常驻撤销按钮" aria-pressed="true">亮色三栏</button>
+              <button type="button" class="btn-control" data-hero-src="./assets/screen-dark-3col.png" data-hero-alt="GitReviewLite 暗色三栏全景 Diff 工作台，连续漏斗连接变更块" data-hero-caption="暗色三栏全景视图，夜间高对比连续过渡带" aria-pressed="false">暗色三栏</button>
+            </div>
+            <span id="hero-caption" class="frame-caption">亮色三栏全景视图，左右双向采纳与常驻撤销按钮</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="hazard-stripe" aria-hidden="true"></div>
+
+    <section id="demo" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title">实机录制：看懂三栏审查与多格式直览</h2>
+          <p class="section-lead">直接录制自本地运行中的 GitReviewLite 工作台，零剪辑特效，覆盖目录树审查、双向采纳、暗色切换与文档图片直览。</p>
+        </div>
+
+        <div class="video-theater">
+          <figure class="video-frame" data-slot="promo-video" data-kind="product">
+            <video id="promo-video" controls autoplay muted loop playsinline poster="./assets/promo-poster.png">
+              <source src="./assets/promo.webm" type="video/webm">
+              <source src="./assets/promo.mp4" type="video/mp4">
+              当前浏览器不支持 HTML5 视频播放。
+            </video>
+          </figure>
+
+          <div class="video-bar">
+            <button id="video-toggle" type="button" class="btn btn-primary" aria-pressed="false">暂停演示</button>
+            <div class="video-chapters" role="group" aria-label="跳转宣传片章节">
+              <button type="button" class="btn-control" data-seek="0">删除与目录树</button>
+              <button type="button" class="btn-control" data-seek="2.4">双向三栏采纳</button>
+              <button type="button" class="btn-control" data-seek="7.5">暗色全景</button>
+              <button type="button" class="btn-control" data-seek="10.6">文档与图片直览</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="why" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title">AI 写得越快，审查越不能凑合</h2>
+          <p class="section-lead">对话流里的折叠 Diff 只适合看三行改动。面对整仓级改动、重命名、文档与媒体产物，程序员需要一张专门的审查桌面。</p>
+        </div>
+
+        <div class="why-grid">
+          <figure class="graffiti-plaque" data-slot="editorial-art">
+            <img src="./assets/graffiti-ai-taming.jpg" alt="涂鸦插画：混乱的代码页与箭头被收束进整齐的三栏审查列" loading="lazy">
+          </figure>
+
+          <div class="table-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th>审查场景</th>
+                  <th>常见痛点</th>
+                  <th>GitReviewLite 做法</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>终端 diff 与对话流</td>
+                  <td>滚动即迷失，很难判断删除块插回哪里</td>
+                  <td>三栏全景漏斗带，悬停实时高亮目标范围</td>
+                </tr>
+                <tr>
+                  <td>重型 IDE 内置审查</td>
+                  <td>为了看改动必须启动完整索引与编辑器</td>
+                  <td>纯只读轻桌面端，零代码编辑器负担</td>
+                </tr>
+                <tr>
+                  <td>多模态 AI 交付</td>
+                  <td>视频、图片、CSV、Mermaid 要反复切软件</td>
+                  <td>同一棵仓库文件树里直接播放、缩放、查表</td>
+                </tr>
+                <tr>
+                  <td>审查完的 Git 收口</td>
+                  <td>看完还得切回命令行暂存、提交、回滚</td>
+                  <td>目录树批量暂存、底部提交框、历史回滚建分支</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="hazard-stripe" aria-hidden="true"></div>
+
+    <section id="workbench" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title">把传统的精华，做到顺手</h2>
+          <p class="section-lead">切换下方四个真实工作台画面，查看从单块采纳到整次提交回滚的完整链路。</p>
+        </div>
+
+        <div class="workbench-tabs" role="tablist" aria-label="核心工作台实景">
+          <button id="tab-3col" type="button" class="btn-control" role="tab" aria-selected="true" aria-controls="panel-3col">三栏双向采纳</button>
+          <button id="tab-tree" type="button" class="btn-control" role="tab" aria-selected="false" aria-controls="panel-tree">目录树与删除审查</button>
+          <button id="tab-dark" type="button" class="btn-control" role="tab" aria-selected="false" aria-controls="panel-dark">暗色全景模式</button>
+          <button id="tab-history" type="button" class="btn-control" role="tab" aria-selected="false" aria-controls="panel-history">提交历史与回滚</button>
+        </div>
+
+        <div id="panel-3col" class="workbench-panel" role="tabpanel" aria-labelledby="tab-3col">
+          <figure class="product-frame" data-kind="product">
+            <img src="./assets/hero-3col-diff.png" alt="三栏双向采纳界面，显示左右两侧箭头与常驻撤销按钮" loading="lazy">
+          </figure>
+          <div class="workbench-details">
+            <h3>修改与删除双向可控</h3>
+            <ul class="fact-list">
+              <li>左右内侧镜像固定槽直接给出忽略与采纳按钮，不需要去滚代码找操作区。</li>
+              <li>悬停箭头时中间最终版本实时画出目标插入与替换虚线范围。</li>
+              <li>已处理块常驻显示撤销按钮，误点随时退回待审状态。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div id="panel-tree" class="workbench-panel" role="tabpanel" aria-labelledby="tab-tree" hidden>
+          <figure class="product-frame" data-kind="product">
+            <img src="./assets/screen-tree-delete.png" alt="变更工作区目录树视图与 preload.cjs 灰色删除块审查">
+          </figure>
+          <div class="workbench-details">
+            <h3>已暂存与未暂存全部树形化</h3>
+            <ul class="fact-list">
+              <li>默认以无竖向引导线的紧凑目录树展示，支持一键切换平铺列表。</li>
+              <li>文件夹行自带批量暂存与批量取消暂存按钮，处理整目录改动一步到位。</li>
+              <li>纯新增块只在右侧出箭头，灰色删除块在左侧与中间严格同色对齐。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div id="panel-dark" class="workbench-panel" role="tabpanel" aria-labelledby="tab-dark" hidden>
+          <figure class="product-frame" data-kind="product">
+            <img src="./assets/screen-dark-3col.png" alt="暗色模式三栏全景视图，蓝色修改与绿色新增漏斗清晰分明">
+          </figure>
+          <div class="workbench-details">
+            <h3>夜间高对比度不刺眼</h3>
+            <ul class="fact-list">
+              <li>亮暗双套实色校准语义令牌，避免半透明叠加造成脏色。</li>
+              <li>28px 连续贝塞尔漏斗带与全高度纵贯分隔线保持绝对整齐。</li>
+              <li>右上角保留四色含义图例弹窗，团队新人不用猜颜色。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div id="panel-history" class="workbench-panel" role="tabpanel" aria-labelledby="tab-history" hidden>
+          <figure class="product-frame" data-kind="product">
+            <img src="./assets/screen-history-revert.png" alt="提交历史面板与单次提交三栏差异对比">
+          </figure>
+          <div class="workbench-details">
+            <h3>贴合 GitHub Desktop 习惯</h3>
+            <ul class="fact-list">
+              <li>历史提交展开后直接以目录树列出该次变更文件，点击即看三栏差异。</li>
+              <li>支持一键回滚提交、基于任意提交建分支、软重置撤销上次提交。</li>
+              <li>顶栏提供分支切换、新建分支、拉取、推送与落后领先计数。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="formats" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title">AI 交付的不止代码，这里一次看完</h2>
+          <p class="section-lead">切换到「文件」标签就是完整的只读仓库浏览器，视频、图片、Markdown、表格与日志直接预览，不用做无意义的二进制对比。</p>
+        </div>
+
+        <div class="formats-grid">
+          <div class="formats-shots">
+            <figure class="shot-frame shot-wide" data-kind="product">
+              <img src="./assets/screen-markdown.png" alt="仓库文件树中直接渲染预览 README.md 文档" loading="lazy">
+              <figcaption>Markdown 安全渲染预览，支持源码与差异视图一键切换</figcaption>
+            </figure>
+            <figure class="shot-frame" data-kind="product">
+              <img src="./assets/screen-media-image.png" alt="图片直接预览器带透明棋盘格与缩放控制" loading="lazy">
+              <figcaption>图片直接查看，含棋盘格与缩放</figcaption>
+            </figure>
+            <figure class="shot-frame" data-kind="product">
+              <img src="./assets/screen-csv-table.png" alt="CSV 表格直接以带表头数据表格预览" loading="lazy">
+              <figcaption>表格数据固定表头查表</figcaption>
+            </figure>
+          </div>
+
+          <div class="format-ledger" aria-label="支持直接查看的文件格式">
+            <div class="format-row">
+              <span class="format-name">视频与音频</span>
+              <span class="format-desc">HTTP Range 206 流式拖拽进度、倍速、循环播放</span>
+            </div>
+            <div class="format-row">
+              <span class="format-name">图片与矢量</span>
+              <span class="format-desc">PNG/JPG/WebP 缩放与棋盘格，SVG 渲染及源码</span>
+            </div>
+            <div class="format-row">
+              <span class="format-name">Markdown 与图表</span>
+              <span class="format-desc">文档渲染与独立 Mermaid 流程图随主题切换</span>
+            </div>
+            <div class="format-row">
+              <span class="format-name">表格与结构化</span>
+              <span class="format-desc">逗号表格、配置折叠树与格式化预览</span>
+            </div>
+            <div class="format-row">
+              <span class="format-name">运行日志与网页</span>
+              <span class="format-desc">运行日志分级着色筛选，网页文件隔离沙箱预览</span>
+            </div>
+            <div class="format-row">
+              <span class="format-name">源码、字体与二进制</span>
+              <span class="format-desc">60+ 语言只读高亮、PDF、字体样张与 Hex 预览</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="semantics" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title">四种颜色，只表达四件事</h2>
+          <p class="section-lead">对齐 JetBrains IDEA 的视觉纪律，红色只留给真正的合并冲突，删除块始终使用冷静的灰色。</p>
+        </div>
+
+        <div class="semantics-grid">
+          <div class="semantics-list">
+            <div class="semantic-row semantic-mod">
+              <span class="semantic-chip">蓝色</span>
+              <span class="semantic-copy">两侧都有内容但发生修改，左右均给出采纳与忽略箭头。</span>
+            </div>
+            <div class="semantic-row semantic-add">
+              <span class="semantic-chip">绿色</span>
+              <span class="semantic-copy">右侧新增的代码行，左侧保持空白，避免多余干扰线。</span>
+            </div>
+            <div class="semantic-row semantic-del">
+              <span class="semantic-chip">灰色</span>
+              <span class="semantic-copy">被删除的内容块，左中两栏保持一致灰底，绝不冒充报错。</span>
+            </div>
+            <div class="semantic-row semantic-conflict">
+              <span class="semantic-chip">红色</span>
+              <span class="semantic-copy">仅用于真正的三方合并冲突，支持分别采纳或按顺序追加。</span>
+            </div>
+          </div>
+
+          <figure class="graffiti-plaque graffiti-plaque-square" data-slot="sticker-pack">
+            <img src="./assets/graffiti-sticker-pack.jpg" alt="狂野涂鸦贴纸拼贴：喷漆皇冠、闪电、双箭头与半调网格" loading="lazy">
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <div class="hazard-stripe" aria-hidden="true"></div>
+
+    <section id="install" class="section section-tight">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title">三行命令，在本地仓库直接打开</h2>
+          <p class="section-lead">无云端上传、无账号登录、无遥测收集，所有 Diff 与 Git 写操作都在你的本机仓库内完成。</p>
+        </div>
+
+        <div class="install-box">
+          <div class="install-cmd-panel">
+            <pre class="install-code" id="install-code"><span class="install-comment"># 1. 克隆仓库并安装依赖</span>
+git clone https://github.com/rexleimo/git-review-lite.git
+cd git-review-lite && bun install
+
+<span class="install-comment"># 2. 启动桌面审查台（或打包 macOS 应用）</span>
+bun run start</pre>
+            <div class="install-actions">
+              <button id="copy-cmd-btn" type="button" class="btn btn-primary">复制安装命令</button>
+              <a class="btn btn-secondary" href="https://github.com/rexleimo/git-review-lite/releases" target="_blank" rel="noopener noreferrer">查看源码与版本</a>
+            </div>
+          </div>
+
+          <div class="install-side">
+            <h3>独立官网与 Vercel 部署</h3>
+            <p>这个官网是零构建依赖的纯静态目录，已按 git.rexai.top 配置 Vercel 部署与长效静态资源缓存，无需指向 GitHub Pages 路径。</p>
+            <p class="install-note">官网域名：https://git.rexai.top</p>
+            <p class="install-note">当前版本：v0.4.0（MIT 开源）</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-top">
+        <div>
+          <div class="footer-brand-title">GitReviewLite</div>
+          <p class="footer-desc">保留 IDEA 三栏 Diff 的精华，为 AI 编程产物打造的轻量桌面审查台。</p>
+        </div>
+        <div class="footer-links">
+          <a href="#demo">实机宣传片</a>
+          <a href="#workbench">核心工作台</a>
+          <a href="#formats">多格式直览</a>
+          <a href="#semantics">四色图例</a>
+          <a href="https://github.com/rexleimo/git-review-lite" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+  <script>
+    window.hallmarkSlots = function (map) {
+      Object.keys(map || {}).forEach(function (name) {
+        var slot = document.querySelector('[data-slot="' + name + '"]');
+        if (!slot) return;
+        var img = slot.querySelector('img');
+        if (img) img.src = map[name];
+      });
+    };
+  </script>
+</body>
+</html>

@@ -1,5 +1,7 @@
 # GitReviewLite
 
+Official Website: https://git.rexai.top
+
 GitReviewLite is a lightweight, strictly **read-only**, cross-platform desktop Git change reviewer powered by Electron, React, and **Wild UI** (`recipe="product"`, `wildness="wild"` — Classic Neo-Brutalism / Quaily Wild).
 
 Open a local repository, switch across **Working Tree**, **Staged**, **Unstaged**, or any recent **Commit**, scan changed files in a collapsible file tree, and inspect differences in a **JetBrains IntelliJ IDEA-style** 3-column (`左侧` | `最终版本` | `右侧`), side-by-side, or unified diff viewer without ever modifying repository files.
@@ -57,6 +59,10 @@ task run
 ## Scope
 
 GitReviewLite is a local-first, read-only code review tool. It does not connect to GitHub/GitLab and does not modify or write files in your repository.
+
+## Website
+
+The standalone static landing site lives in `website/` and deploys directly to Vercel at `https://git.rexai.top` (configured via root `vercel.json` with empty install/build commands and immutable caching for `/assets/*`).
 
 ## License
 
