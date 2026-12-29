@@ -100,6 +100,243 @@ function diff(filePath) {
   return { path: filePath, patch };
 }
 
+function readGitBlob(reference) {
+  try { return runGit(['show', reference]); } catch { return ''; }
+}
+
+function diffText(leftText, rightText) {
+  const temporaryDirectory = fs.mkdtempSync(path.join(app.getPath('temp'), 'git-review-lite-'));
+  const leftPath = path.join(temporaryDirectory, 'left');
+  const rightPath = path.join(temporaryDirectory, 'right');
+  fs.writeFileSync(leftPath, leftText, 'utf8');
+  fs.writeFileSync(rightPath, rightText, 'utf8');
+  try {
+    return execFileSync('/usr/bin/diff', ['-u', '--label', 'left', '--label', 'right', leftPath, rightPath], {
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch (error) {
+    if (error.status === 1) return String(error.stdout || '');
+    throw error;
+  } finally {
+    fs.rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+}
+
+function parseUnifiedHunks(patch) {
+  const hunks = [];
+  let current = null;
+  for (const line of String(patch || '').split('\n')) {
+    if (line.startsWith('@@')) {
+      const match = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+      if (!match) continue;
+      current = {
+        oldStart: Number(match[1]),
+        oldCount: Number(match[2] ?? 1),
+        newStart: Number(match[3]),
+        newCount: Number(match[4] ?? 1),
+        lines: [],
+      };
+      hunks.push(current);
+      continue;
+    }
+    if (current && (line.startsWith(' ') || line.startsWith('+') || line.startsWith('-') || line.startsWith('\\'))) current.lines.push(line);
+  }
+  return hunks;
+}
+
+function sourceLine(text, number) {
+  return { text, number };
+}
+
+function makeContextSection(leftLines, rightLines, leftStart, rightStart) {
+  const count = Math.max(leftLines.length, rightLines.length);
+  const left = [];
+  const right = [];
+  const result = [];
+  for (let index = 0; index < count; index += 1) {
+    const leftText = leftLines[index] ?? rightLines[index] ?? '';
+    const rightText = rightLines[index] ?? leftLines[index] ?? '';
+    left.push(sourceLine(leftText, leftLines[index] === undefined ? '' : leftStart + index));
+    right.push(sourceLine(rightText, rightLines[index] === undefined ? '' : rightStart + index));
+    result.push(sourceLine(rightText, ''));
+  }
+  return { type: 'context', left, right, result };
+}
+
+function makeChangeSection(removed, added) {
+  return {
+    type: 'change',
+    left: removed,
+    right: added,
+    result: (added.length ? added : removed).map(line => sourceLine(line.text, '')),
+  };
+}
+
+function appendContextSection(sections, leftLines, rightLines, leftStart, rightStart) {
+  if (!leftLines.length && !rightLines.length) return;
+  const count = Math.max(leftLines.length, rightLines.length);
+  if (count > 10) {
+    const head = 3;
+    const tail = 3;
+    sections.push(makeContextSection(leftLines.slice(0, head), rightLines.slice(0, head), leftStart, rightStart));
+    sections.push({
+      type: 'gap',
+      count: count - head - tail,
+      result: (rightLines.length ? rightLines : leftLines).slice(head, -tail).map(text => sourceLine(text, '')),
+    });
+    sections.push(makeContextSection(leftLines.slice(-tail), rightLines.slice(-tail), leftStart + leftLines.length - tail, rightStart + rightLines.length - tail));
+    return;
+  }
+  sections.push(makeContextSection(leftLines, rightLines, leftStart, rightStart));
+}
+
+function buildMergeSections(leftText, rightText) {
+  const leftLines = splitFileLines(leftText);
+  const rightLines = splitFileLines(rightText);
+  const hunks = parseUnifiedHunks(diffText(leftText, rightText));
+  if (!hunks.length) return [makeContextSection(leftLines, rightLines, 1, 1)];
+  const sections = [];
+  let leftCursor = 0;
+  let rightCursor = 0;
+  for (const hunk of hunks) {
+    const leftStart = Math.max(0, hunk.oldStart - 1);
+    const rightStart = Math.max(0, hunk.newStart - 1);
+    appendContextSection(sections, leftLines.slice(leftCursor, leftStart), rightLines.slice(rightCursor, rightStart), leftCursor + 1, rightCursor + 1);
+    let oldNumber = leftStart + 1;
+    let newNumber = rightStart + 1;
+    let removed = [];
+    let added = [];
+    const flushChange = () => {
+      if (removed.length || added.length) sections.push(makeChangeSection(removed, added));
+      removed = [];
+      added = [];
+    };
+    for (const line of hunk.lines) {
+      if (line.startsWith('-')) {
+        removed.push(sourceLine(line.slice(1), oldNumber));
+        oldNumber += 1;
+        continue;
+      }
+      if (line.startsWith('+')) {
+        added.push(sourceLine(line.slice(1), newNumber));
+        newNumber += 1;
+        continue;
+      }
+      flushChange();
+      if (line.startsWith(' ')) {
+        sections.push(makeContextSection([line.slice(1)], [line.slice(1)], oldNumber, newNumber));
+        oldNumber += 1;
+        newNumber += 1;
+      }
+    }
+    flushChange();
+    leftCursor = leftStart + hunk.oldCount;
+    rightCursor = rightStart + hunk.newCount;
+  }
+  appendContextSection(sections, leftLines.slice(leftCursor), rightLines.slice(rightCursor), leftCursor + 1, rightCursor + 1);
+  return sections;
+}
+
+function parseConflictSections(content) {
+  const lines = splitFileLines(content);
+  const sections = [];
+  let context = [];
+  let conflict = null;
+  let foundConflict = false;
+  let leftLineNumber = 1;
+  let rightLineNumber = 1;
+  const flushContext = () => {
+    if (context.length) {
+      sections.push({
+        type: 'context',
+        left: context.map(line => sourceLine(line.text, line.leftNumber)),
+        right: context.map(line => sourceLine(line.text, line.rightNumber)),
+        result: context.map(line => sourceLine(line.text, '')),
+      });
+      context = [];
+    }
+  };
+  for (const line of lines) {
+    if (line.startsWith('<<<<<<<')) {
+      flushContext();
+      conflict = { left: [], right: [], side: 'left', leftStart: leftLineNumber, rightStart: rightLineNumber };
+      foundConflict = true;
+      continue;
+    }
+    if (conflict && line.startsWith('=======')) {
+      conflict.side = 'right';
+      continue;
+    }
+    if (conflict && line.startsWith('>>>>>>>')) {
+      sections.push({
+        type: 'conflict',
+        left: conflict.left.map((text, index) => sourceLine(text, conflict.leftStart + index)),
+        right: conflict.right.map((text, index) => sourceLine(text, conflict.rightStart + index)),
+        result: conflict.left.map(text => sourceLine(text, '')),
+      });
+      leftLineNumber += conflict.left.length;
+      rightLineNumber += conflict.right.length;
+      conflict = null;
+      continue;
+    }
+    if (conflict) conflict[conflict.side].push(line);
+    else {
+      context.push({ text: line, leftNumber: leftLineNumber, rightNumber: rightLineNumber });
+      leftLineNumber += 1;
+      rightLineNumber += 1;
+    }
+  }
+  if (conflict) return null;
+  flushContext();
+  return foundConflict ? sections : null;
+}
+
+function flattenSections(sections, endsWithNewline) {
+  const lines = [];
+  for (const section of sections || []) {
+    for (const line of section.result || []) lines.push(typeof line === 'string' ? line : line.text);
+  }
+  return lines.join('\n') + (endsWithNewline && lines.length ? '\n' : '');
+}
+
+function mergeModel(filePath) {
+  if (!filePath || path.isAbsolute(filePath) || filePath.includes('..')) throw new Error('文件路径无效');
+  const currentPath = path.join(repositoryPath, filePath);
+  const current = fs.existsSync(currentPath) ? fs.readFileSync(currentPath, 'utf8') : '';
+  const status = parseStatus(runGit(['status', '--short', '--untracked-files=all'])).find(item => item.path === filePath);
+  const conflict = Boolean(status?.status?.includes('U')) || current.includes('<<<<<<<');
+  const left = conflict ? readGitBlob(`:2:${filePath}`) : readGitBlob(`HEAD:${filePath}`);
+  const right = conflict ? readGitBlob(`:3:${filePath}`) : current;
+  const sections = conflict ? (parseConflictSections(current) || buildMergeSections(left, right)) : buildMergeSections(left, right);
+  const endsWithNewline = current.endsWith('\n') || left.endsWith('\n') || right.endsWith('\n');
+  const result = flattenSections(sections, endsWithNewline);
+  return {
+    path: filePath,
+    conflict,
+    leftLabel: conflict ? '本地更改' : '基准版本',
+    rightLabel: conflict ? '仓库更改' : '工作区版本',
+    left,
+    right,
+    result,
+    endsWithNewline,
+    sections,
+    stats: {
+      changes: sections.filter(section => section.type === 'change' || section.type === 'conflict').length,
+      conflicts: sections.filter(section => section.type === 'conflict').length,
+    },
+  };
+}
+
+function saveMergeResult(filePath, content) {
+  if (!filePath || path.isAbsolute(filePath) || filePath.includes('..')) throw new Error('文件路径无效');
+  const currentPath = path.join(repositoryPath, filePath);
+  fs.writeFileSync(currentPath, String(content ?? ''), 'utf8');
+  const status = runGit(['status', '--short', '--', filePath]);
+  if (status.includes('U')) runGit(['add', '--', filePath]);
+  return mergeModel(filePath);
+}
+
 function splitFileLines(value) {
   const lines = String(value || '').split('\n');
   if (lines.at(-1) === '') lines.pop();
@@ -188,6 +425,8 @@ function registerIpc() {
   ipcMain.handle('changes', () => changes());
   ipcMain.handle('diff', (_event, filePath) => diff(filePath));
   ipcMain.handle('save-merge', (_event, payload) => saveMerge(payload?.filePath, payload?.choices));
+  ipcMain.handle('merge-model', (_event, filePath) => mergeModel(filePath));
+  ipcMain.handle('save-merge-result', (_event, payload) => saveMergeResult(payload?.filePath, payload?.content));
   ipcMain.handle('choose-repository', async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '选择 Git 仓库',

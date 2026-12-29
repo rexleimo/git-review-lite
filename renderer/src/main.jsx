@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from 'wild-ui/components/surfaces';
 import { Button } from 'wild-ui/components/button';
@@ -16,8 +16,8 @@ function safeGet(key) { try { return window.localStorage.getItem(key); } catch {
 function safeSet(key, value) { try { window.localStorage.setItem(key, value); } catch {} }
 function safeRemove(key) { try { window.localStorage.removeItem(key); } catch {} }
 function repoKey(repo) { return repo?.path || 'repo'; }
-function reviewKey(repo, path) { return `git-review-lite:${repoKey(repo)}:reviewed:${path}`; }
-function noteKey(repo, path) { return `git-review-lite:${repoKey(repo)}:note:${path}`; }
+function reviewKey(repo, filePath) { return 'git-review-lite:' + repoKey(repo) + ':reviewed:' + filePath; }
+function noteKey(repo, filePath) { return 'git-review-lite:' + repoKey(repo) + ':note:' + filePath; }
 function statusLabel(status) { return status === '??' ? 'A' : status?.trim().slice(-1) || 'M'; }
 function statusClass(status) { return statusLabel(status).toLowerCase(); }
 function showError(error) { return error?.message || String(error); }
@@ -33,7 +33,7 @@ function buildFileTree(changes) {
       if (!child) {
         child = isFile
           ? { type: 'file', name: part, path: change.path, change }
-          : { type: 'folder', name: part, path: parent.path ? `${parent.path}/${part}` : part, children: [] };
+          : { type: 'folder', name: part, path: parent.path ? parent.path + '/' + part : part, children: [] };
         parent.children.push(child);
       }
       parent = child;
@@ -53,69 +53,57 @@ function buildFileTree(changes) {
   return root.children;
 }
 
-function parsePatch(value) {
-  let oldLine = 0;
-  let newLine = 0;
-  return String(value || '').split('\n').filter((line, index, list) => !(index === list.length - 1 && line === '')).map(line => {
-    if (line.startsWith('@@')) {
-      const match = line.match(/-(\d+)(?:,\d+)? \+(\d+)(?:,\d+)?/);
-      if (match) { oldLine = Number(match[1]); newLine = Number(match[2]); }
-      return { type: 'hunk', text: line };
-    }
-    if (line.startsWith('diff ') || line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ ')) return { type: 'header', text: line };
-    if (line.startsWith('\\ No newline')) return { type: 'meta', text: line };
-    if (line.startsWith('+')) return { type: 'add', oldLine: '', newLine: newLine++, text: line.slice(1) };
-    if (line.startsWith('-')) return { type: 'remove', oldLine: oldLine++, newLine: '', text: line.slice(1) };
-    if (line.startsWith(' ')) return { type: 'context', oldLine: oldLine++, newLine: newLine++, text: line.slice(1) };
-    return { type: 'context', oldLine: oldLine++, newLine: newLine++, text: line };
+function cloneSections(sections) {
+  return (sections || []).map(section => ({
+    ...section,
+    left: (section.left || []).map(line => ({ ...line })),
+    right: (section.right || []).map(line => ({ ...line })),
+    result: (section.result || []).map(line => ({ ...line })),
+  }));
+}
+
+function flattenSections(sections, endsWithNewline) {
+  const lines = [];
+  for (const section of sections || []) {
+    for (const line of section.result || []) lines.push(typeof line === 'string' ? line : line.text);
+  }
+  return lines.join('\n') + (endsWithNewline && lines.length ? '\n' : '');
+}
+
+function lineObjects(value) {
+  if (!value) return [];
+  return value.split('\n').map(text => ({ text, number: '' }));
+}
+
+function applySide(sections, side) {
+  return sections.map(section => {
+    if (section.type !== 'change' && section.type !== 'conflict') return section;
+    const source = side === 'left' ? section.left : section.right;
+    return { ...section, result: source.map(line => ({ text: line.text, number: '' })) };
   });
 }
 
-function buildSideBySideRows(rows) {
-  const result = [];
-  let removed = [];
-  let added = [];
-  const flushChanges = () => {
-    const count = Math.max(removed.length, added.length);
-    for (let index = 0; index < count; index += 1) {
-      result.push({
-        type: 'line',
-        left: removed[index] ? { kind: 'remove', number: removed[index].oldLine, text: removed[index].text } : null,
-        right: added[index] ? { kind: 'add', number: added[index].newLine, text: added[index].text } : null,
-      });
-    }
-    removed = [];
-    added = [];
-  };
-  for (const row of rows) {
-    if (row.type === 'remove') { removed.push(row); continue; }
-    if (row.type === 'add') { added.push(row); continue; }
-    flushChanges();
-    if (row.type === 'header') result.push({ type: 'header', text: row.text });
-    else if (row.type === 'meta') result.push({ type: 'meta', text: row.text });
-    else if (row.type === 'hunk') result.push({ type: 'hunk', text: row.text });
-    else result.push({
-      type: 'line',
-      left: { kind: 'context', number: row.oldLine, text: row.text },
-      right: { kind: 'context', number: row.newLine, text: row.text },
-    });
-  }
-  flushChanges();
-  return result;
+function buildResultLineStarts(sections) {
+  let cursor = 1;
+  return sections.map(section => {
+    const start = cursor;
+    cursor += section.result?.length || 0;
+    return start;
+  });
 }
 
 function App() {
   const [repo, setRepo] = useState(null);
   const [changes, setChanges] = useState([]);
   const [selectedPath, setSelectedPath] = useState('');
-  const [patch, setPatch] = useState('');
+  const [mergeModel, setMergeModel] = useState(null);
+  const [sections, setSections] = useState([]);
   const [note, setNote] = useState('');
   const [reviewed, setReviewed] = useState(new Set());
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState(initialStatus);
   const [error, setError] = useState('');
   const [theme, setTheme] = useState(() => safeGet(themeStorageKey) === 'light' ? 'light' : 'dark');
-  const [mergeSelections, setMergeSelections] = useState({});
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -123,19 +111,20 @@ function App() {
     safeSet(themeStorageKey, theme);
   }, [theme]);
 
-  const selectFile = useCallback(async (path, availableChanges = changes, activeRepo = repo) => {
-    if (!path) return;
-    setSelectedPath(path);
-    setPatch('');
-    setMergeSelections({});
+  const selectFile = useCallback(async (filePath, availableChanges = changes, activeRepo = repo) => {
+    if (!filePath) return;
+    setSelectedPath(filePath);
+    setMergeModel(null);
+    setSections([]);
     setError('');
-    setNote(safeGet(noteKey(activeRepo, path)) || '');
-    setStatus(`正在读取 ${path}`);
+    setNote(safeGet(noteKey(activeRepo, filePath)) || '');
+    setStatus('正在读取 ' + filePath);
     try {
-      const result = await service.diff(path);
-      setPatch(result?.patch || '');
-      const change = availableChanges.find(item => item.path === path);
-      setStatus(`${path} · ${change?.added || 0} 新增，${change?.deleted || 0} 删除`);
+      const model = await service.mergeModel(filePath);
+      setMergeModel(model);
+      setSections(cloneSections(model?.sections));
+      const change = availableChanges.find(item => item.path === filePath);
+      setStatus(filePath + ' · ' + (change?.added || 0) + ' 新增，' + (change?.deleted || 0) + ' 删除');
     } catch (cause) {
       setError(showError(cause));
       setStatus('读取失败');
@@ -156,7 +145,8 @@ function App() {
       if (nextPath) await selectFile(nextPath, items, current);
       else {
         setSelectedPath('');
-        setPatch('');
+        setMergeModel(null);
+        setSections([]);
         setNote('');
         setStatus('工作区没有待审查的改动');
       }
@@ -180,34 +170,38 @@ function App() {
     } catch (cause) {
       setError(showError(cause));
       setStatus('打开失败');
-    } finally { setLoading(false); }
+    } finally {
+      setLoading(false);
+    }
   }, [refresh]);
 
   useEffect(() => {
     service.repository().then(current => {
-      if (current?.path) { setRepo(current); refresh(current, ''); }
+      if (current?.path) {
+        setRepo(current);
+        refresh(current, '');
+      }
     }).catch(() => setStatus(initialStatus));
   }, []);
 
   const selectedChange = changes.find(item => item.path === selectedPath);
-  const rows = useMemo(() => parsePatch(patch), [patch]);
-  const splitRows = useMemo(() => buildSideBySideRows(rows), [rows]);
-  const mergedRows = useMemo(() => splitRows.map((row, index) => {
-    if (row.type !== 'line') return row;
-    const side = mergeSelections[index] || (row.right ? 'right' : 'left');
-    const source = side === 'left' ? row.left : row.right;
-    return { ...row, selectedSide: side, center: source ? { ...source, kind: 'merged', number: row.right?.number || row.left?.number } : null };
-  }), [splitRows, mergeSelections]);
   const fileTree = useMemo(() => buildFileTree(changes), [changes]);
+  const resultLineStarts = useMemo(() => buildResultLineStarts(sections), [sections]);
   const repoName = repo?.path?.split('/').filter(Boolean).at(-1) || '未选择仓库';
   const branch = repo?.branch || 'detached HEAD';
+  const canSave = Boolean(repo && selectedPath && selectedChange?.editable !== false && mergeModel && !saving);
 
   function toggleReviewed() {
     if (!repo || !selectedPath) return;
     const key = reviewKey(repo, selectedPath);
     const next = new Set(reviewed);
-    if (next.has(selectedPath)) { next.delete(selectedPath); safeRemove(key); }
-    else { next.add(selectedPath); safeSet(key, '1'); }
+    if (next.has(selectedPath)) {
+      next.delete(selectedPath);
+      safeRemove(key);
+    } else {
+      next.add(selectedPath);
+      safeSet(key, '1');
+    }
     setReviewed(next);
   }
 
@@ -217,15 +211,30 @@ function App() {
     if (repo && selectedPath) safeSet(noteKey(repo, selectedPath), value);
   }
 
-  async function saveMergedFile() {
-    if (!repo || !selectedPath || selectedChange?.editable === false) return;
+  function updateSection(index, value) {
+    setSections(previous => previous.map((section, sectionIndex) => (
+      sectionIndex === index ? { ...section, result: lineObjects(value) } : section
+    )));
+  }
+
+  function chooseAll(side) {
+    setSections(previous => applySide(previous, side));
+  }
+
+  async function saveMergedFile(closeAfterSave = false) {
+    if (!canSave) return;
     setSaving(true);
     setError('');
     try {
-      const choices = mergedRows.filter(row => row.type === 'line').map(row => row.selectedSide);
-      await service.saveMerge(selectedPath, choices);
-      await refresh(repo, selectedPath);
-      setStatus(`已保存合并结果 ${selectedPath}`);
+      const content = flattenSections(sections, mergeModel.endsWithNewline);
+      const updated = await service.saveMergeResult(selectedPath, content);
+      setMergeModel(updated);
+      setSections(cloneSections(updated.sections));
+      setStatus('已应用合并结果 ' + selectedPath);
+      if (closeAfterSave) {
+        await refresh(repo, '');
+        setStatus('已保存并关闭当前文件');
+      }
     } catch (cause) {
       setError(showError(cause));
       setStatus('保存失败');
@@ -234,34 +243,91 @@ function App() {
     }
   }
 
-  return <LocaleProvider locale="zh-CN"><Theme scheme={theme} recipe="product" wildness="wild" density="compact" className="app-theme"><div className="app-shell">
-    <header className="topbar"><div className="brand-lockup"><span className="brand-mark">GR</span><div><strong>GitReviewLite</strong><span>本地 Git 变更审查</span></div></div><div className="repo-summary"><strong>{repoName}</strong><span>{branch} · {repo?.commit || '未提交'}</span></div><div className="top-actions"><Button size="sm" variant="secondary" className="theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={`切换到${theme === 'dark' ? '亮色' : '深色'}主题`}>{theme === 'dark' ? '☀ 亮色' : '☾ 深色'}</Button><Button size="sm" variant="secondary" onClick={chooseRepository} loading={loading}>打开仓库</Button><Button size="sm" variant="primary" onClick={() => refresh()} disabled={!repo || loading}>刷新</Button></div></header>
-    <main className="workspace"><Card className="file-panel" density="flush"><CardHeader className="panel-heading"><div><CardTitle as="h2">变更文件</CardTitle><CardDescription>{changes.length} 个文件 · 已审查 {reviewed.size}</CardDescription></div><Badge tone={changes.length ? 'warning' : 'neutral'}>{changes.length}</Badge></CardHeader><CardContent className="file-list">{changes.length === 0 ? <div className="empty-state">{repo ? '工作区干净' : '尚未选择仓库'}</div> : <FileTree nodes={fileTree} selectedPath={selectedPath} reviewed={reviewed} onSelect={selectFile} />}</CardContent></Card>
-      <section className="review-panel"><Card className="diff-card" density="flush"><CardHeader className="diff-heading"><div className="diff-title-wrap"><CardTitle as="h2">{selectedPath || '选择一个文件'}</CardTitle><CardDescription>{selectedChange ? `${statusLabel(selectedChange.status)} · ${selectedChange.added || 0} 新增 · ${selectedChange.deleted || 0} 删除` : '三方合并 Diff 视图'}</CardDescription></div><div className="diff-actions"><Button size="sm" variant="primary" disabled={!selectedPath || !repo || saving || selectedChange?.editable === false} loading={saving} onClick={saveMergedFile}>保存合并结果</Button><Button size="sm" variant={reviewed.has(selectedPath) ? 'secondary' : 'primary'} disabled={!selectedPath} onClick={toggleReviewed}>{reviewed.has(selectedPath) ? '已审查' : '标记为已审查'}</Button></div></CardHeader><CardContent className="diff-content">{error ? <div className="error-state">{error}</div> : mergedRows.length ? <ThreeWayDiff rows={mergedRows} onChoose={(index, side) => setMergeSelections(previous => ({ ...previous, [index]: side }))} onChooseAll={side => setMergeSelections(Object.fromEntries(mergedRows.map((row, index) => row.type === 'line' ? [index, side] : null).filter(Boolean)))} /> : <div className="empty-state">选择文件后显示变更内容</div>}</CardContent></Card>
-        <Card className="note-card" density="flush"><CardHeader className="note-heading"><div><CardTitle as="h3">审查备注</CardTitle><CardDescription>备注仅保存在本机</CardDescription></div><Badge tone="info">LOCAL</Badge></CardHeader><CardContent><TextArea aria-label="审查备注" value={note} onChange={updateNote} disabled={!selectedPath} placeholder="记录一个需要回看的问题……" rows={3} /></CardContent></Card></section>
-    </main><footer className="statusbar"><span className="status-dot" />{status}<span className="status-spacer" />{repo?.path || '本地优先 · 无云端账号'}</footer>
+  return <LocaleProvider locale="zh-CN"><Theme scheme={theme} wildness="standard" density="compact" className="app-theme"><div className="app-shell">
+    <header className="topbar">
+      <div className="brand-lockup"><span className="brand-mark">GR</span><div><strong>GitReviewLite</strong><span>本地 Git 变更审查</span></div></div>
+      <div className="repo-summary"><strong>{repoName}</strong><span>{branch} · {repo?.commit || '未提交'}</span></div>
+      <div className="top-actions"><Button size="sm" variant="secondary" className="theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={'切换到' + (theme === 'dark' ? '亮色' : '深色') + '主题'}>{theme === 'dark' ? '☀ 亮色' : '☾ 深色'}</Button><Button size="sm" variant="secondary" onClick={chooseRepository} loading={loading}>打开仓库</Button><Button size="sm" variant="primary" onClick={() => refresh()} disabled={!repo || loading}>刷新</Button></div>
+    </header>
+    <main className="workspace">
+      <Card className="file-panel" density="flush"><CardHeader className="panel-heading"><div><CardTitle as="h2">变更文件</CardTitle><CardDescription>{changes.length} 个文件 · 已审查 {reviewed.size}</CardDescription></div><Badge tone={changes.length ? 'warning' : 'neutral'}>{changes.length}</Badge></CardHeader><CardContent className="file-list">{changes.length === 0 ? <div className="empty-state">{repo ? '工作区干净' : '尚未选择仓库'}</div> : <FileTree nodes={fileTree} selectedPath={selectedPath} reviewed={reviewed} onSelect={selectFile} />}</CardContent></Card>
+      <section className="review-panel">
+        <Card className="diff-card" density="flush">
+          <CardHeader className="diff-heading"><div className="diff-title-wrap"><CardTitle as="h2">{selectedPath || '选择一个文件'}</CardTitle><CardDescription>{mergeModel ? mergeModel.stats.changes + ' 个变更块 · ' + mergeModel.stats.conflicts + ' 个冲突' : '三方合并编辑器'}</CardDescription></div><Button size="sm" variant={reviewed.has(selectedPath) ? 'secondary' : 'primary'} disabled={!selectedPath} onClick={toggleReviewed}>{reviewed.has(selectedPath) ? '已审查' : '标记为已审查'}</Button></CardHeader>
+          <CardContent className="diff-content">{error ? <div className="error-state">{error}</div> : mergeModel ? <MergeViewer model={mergeModel} sections={sections} resultLineStarts={resultLineStarts} onUpdateSection={updateSection} onChooseAll={chooseAll} onSave={saveMergedFile} canSave={canSave} saving={saving} /> : <div className="empty-state">选择文件后打开三方合并编辑器</div>}</CardContent>
+        </Card>
+        <Card className="note-card" density="flush"><CardHeader className="note-heading"><div><CardTitle as="h3">审查备注</CardTitle><CardDescription>备注仅保存在本机</CardDescription></div><Badge tone="info">LOCAL</Badge></CardHeader><CardContent><TextArea aria-label="审查备注" value={note} onChange={updateNote} disabled={!selectedPath} placeholder="记录一个需要回看的问题……" rows={3} /></CardContent></Card>
+      </section>
+    </main>
+    <footer className="statusbar"><span className="status-dot" />{status}<span className="status-spacer" />{repo?.path || '本地优先 · 无云端账号'}</footer>
   </div></Theme></LocaleProvider>;
 }
 
-function ThreeWayDiff({ rows, onChoose, onChooseAll }) {
-  return <div className="three-way-diff" role="region" aria-label="Git 三方合并 Diff"><div className="merge-toolbar"><span>合并结果 · 预览</span><div><button type="button" onClick={() => onChooseAll('left')}>全部使用旧版本</button><button type="button" onClick={() => onChooseAll('right')}>全部使用工作区</button></div></div><div className="three-way-head"><span>旧版本</span><span>合并结果</span><span>工作区变更</span></div>{rows.map((row, index) => {
-    if (row.type === 'header' || row.type === 'meta') return <div className="three-way-meta" key={index}>{row.text}</div>;
-    if (row.type === 'hunk') return <div className="three-way-hunk" key={index}>{row.text}</div>;
-    const changed = row.left?.kind !== 'context' || row.right?.kind !== 'context';
-    return <div className="three-way-row" key={index}><DiffCell line={row.left} /><div className="merge-cell"><DiffCell line={row.center} />{changed && <div className="merge-actions">{row.left && <button type="button" className={row.selectedSide === 'left' ? 'is-selected' : ''} onClick={() => onChoose(index, 'left')}>← 使用左侧</button>}{row.right && <button type="button" className={row.selectedSide === 'right' ? 'is-selected' : ''} onClick={() => onChoose(index, 'right')}>使用右侧 →</button>}</div>}</div><DiffCell line={row.right} /></div>;
-  })}</div>;
+function MergeViewer({ model, sections, resultLineStarts, onUpdateSection, onChooseAll, onSave, canSave, saving }) {
+  const blockRefs = useRef([]);
+  const changeIndexes = useMemo(() => sections.map((section, index) => (section.type === 'change' || section.type === 'conflict' ? index : -1)).filter(index => index >= 0), [sections]);
+  const [activeChange, setActiveChange] = useState(0);
+  const moveChange = direction => {
+    if (!changeIndexes.length) return;
+    const currentPosition = Math.max(0, changeIndexes.indexOf(activeChange));
+    const nextPosition = (currentPosition + direction + changeIndexes.length) % changeIndexes.length;
+    const nextIndex = changeIndexes[nextPosition];
+    setActiveChange(nextIndex);
+    blockRefs.current[nextIndex]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+  return <div className="merge-viewer">
+    <div className="merge-toolbar">
+      <div className="merge-toolbar-left"><button type="button" className="toolbar-icon" aria-label="上一个变更" disabled={!changeIndexes.length} onClick={() => moveChange(-1)}>↑</button><button type="button" className="toolbar-icon" aria-label="下一个变更" disabled={!changeIndexes.length} onClick={() => moveChange(1)}>↓</button><span className="toolbar-divider" /><span>应用无冲突更改</span><button type="button" onClick={() => onChooseAll('left')}>» 左侧</button><button type="button" onClick={() => onChooseAll('right')}>« 右侧</button><button type="button" className="toolbar-icon" aria-label="设置">⚙</button></div>
+      <span className="merge-count">{model.stats.changes} 个变更，{model.stats.conflicts} 个冲突</span>
+    </div>
+    <div className="merge-head">
+      <div><span className="lock-mark">▣</span>{model.leftLabel}<button type="button" className="details-button">查看详情</button></div>
+      <div><strong>Result</strong><span className="result-path">{model.path}</span></div>
+      <div><span className="lock-mark">▣</span>{model.rightLabel}<button type="button" className="details-button">查看详情</button></div>
+    </div>
+    <div className="merge-scroll">
+      {sections.map((section, index) => <MergeSection key={section.type + '-' + index} section={section} index={index} resultStart={resultLineStarts[index]} onUpdate={onUpdateSection} sectionRef={(section.type === 'change' || section.type === 'conflict') ? element => { blockRefs.current[index] = element; } : undefined} />)}
+    </div>
+    <div className="merge-footer"><button type="button" className="footer-button" disabled={!canSave || saving} onClick={() => onSave(true)}>保存并关闭</button><button type="button" className="footer-button primary" disabled={!canSave || saving} onClick={() => onSave(false)}>{saving ? '正在应用…' : '应用更改'}</button></div>
+  </div>;
 }
-function DiffCell({ line }) {
-  return <div className={`diff-cell${line ? ` diff-cell-${line.kind}` : ' diff-cell-empty'}`}><span className="split-line-number">{line?.number || ''}</span><span className="split-line-marker">{line?.kind === 'add' ? '+' : line?.kind === 'remove' ? '−' : line ? ' ' : ''}</span><code>{line?.text || ''}</code></div>;
+
+function MergeSection({ section, index, resultStart, onUpdate, sectionRef }) {
+  if (section.type === 'gap') return <div className="merge-gap">… {section.count} 行未变更内容已折叠</div>;
+  if (section.type === 'context') {
+    const count = Math.max(section.left.length, section.right.length, section.result.length);
+    return <div className="merge-context">{Array.from({ length: count }, (_, lineIndex) => <div className="merge-line-row" key={lineIndex}><CodeLine line={section.left[lineIndex]} /><CodeLine line={section.result[lineIndex]} center /><CodeLine line={section.right[lineIndex]} /></div>)}</div>;
+  }
+  const left = section.left || [];
+  const right = section.right || [];
+  const result = section.result || [];
+  const rowCount = Math.max(left.length, right.length, result.length, 1);
+  const resultValue = result.map(line => line.text).join('\n');
+  return <div ref={sectionRef} className={'merge-change-block ' + (section.type === 'conflict' ? 'is-conflict' : '')}>
+    <div className="merge-block-source">{Array.from({ length: rowCount }, (_, lineIndex) => <CodeLine key={lineIndex} line={left[lineIndex]} tone="left" />)}</div>
+    <div className="merge-result-block">
+      <div className="merge-editor">
+        <div className="merge-editor-gutter">{Array.from({ length: Math.max(result.length, 1) }, (_, lineIndex) => <span key={lineIndex}>{resultStart + lineIndex}</span>)}</div>
+        <textarea aria-label={'编辑第 ' + resultStart + ' 行附近的合并结果'} rows={Math.max(result.length, 1)} value={resultValue} onChange={event => onUpdate(index, event.target.value)} spellCheck="false" />
+      </div>
+      <div className="merge-block-actions">{left.length ? <button type="button" onClick={() => onUpdate(index, left.map(line => line.text).join('\n'))}>← 使用左侧</button> : <span />}{right.length ? <button type="button" onClick={() => onUpdate(index, right.map(line => line.text).join('\n'))}>使用右侧 →</button> : <span />}</div>
+    </div>
+    <div className="merge-block-source">{Array.from({ length: rowCount }, (_, lineIndex) => <CodeLine key={lineIndex} line={right[lineIndex]} tone="right" />)}</div>
+  </div>;
 }
-function FileTree({ nodes, selectedPath, reviewed, onSelect }) { return <div className="file-tree">{nodes.map(node => <FileTreeNode key={`${node.type}-${node.path}`} node={node} level={0} selectedPath={selectedPath} reviewed={reviewed} onSelect={onSelect} />)}</div>; }
+
+function CodeLine({ line, tone = '', center = false }) {
+  return <div className={'merge-code-line ' + tone + (center ? ' center-line' : '')}><span className="merge-line-number">{line?.number ?? ''}</span><span className="merge-line-marker">{tone === 'left' && line ? '−' : tone === 'right' && line ? '+' : ''}</span><code>{line?.text ?? ''}</code></div>;
+}
+
+function FileTree({ nodes, selectedPath, reviewed, onSelect }) { return <div className="file-tree">{nodes.map(node => <FileTreeNode key={node.type + '-' + node.path} node={node} level={0} selectedPath={selectedPath} reviewed={reviewed} onSelect={onSelect} />)}</div>; }
 function FileTreeNode({ node, level, selectedPath, reviewed, onSelect }) {
   const [open, setOpen] = useState(true);
   if (node.type === 'folder') {
-    return <div className="tree-folder-group"><button className="tree-folder" style={{ '--tree-level': level }} type="button" onClick={() => setOpen(value => !value)} aria-expanded={open}><span className="tree-caret">{open ? '▾' : '▸'}</span><span className="tree-folder-icon">📁</span><span>{node.name}</span></button>{open && node.children.map(child => <FileTreeNode key={`${child.type}-${child.path}`} node={child} level={level + 1} selectedPath={selectedPath} reviewed={reviewed} onSelect={onSelect} />)}</div>;
+    return <div className="tree-folder-group"><button className="tree-folder" style={{ '--tree-level': level }} type="button" onClick={() => setOpen(value => !value)} aria-expanded={open}><span className="tree-caret">{open ? '▾' : '▸'}</span><span className="tree-folder-icon">📁</span><span>{node.name}</span></button>{open && node.children.map(child => <FileTreeNode key={child.type + '-' + child.path} node={child} level={level + 1} selectedPath={selectedPath} reviewed={reviewed} onSelect={onSelect} />)}</div>;
   }
   const change = node.change;
-  return <button className={`file-row tree-file${change.path === selectedPath ? ' is-active' : ''}${reviewed.has(change.path) ? ' is-reviewed' : ''}`} style={{ '--tree-level': level }} onClick={() => onSelect(change.path)} type="button"><span className={`file-status status-${statusClass(change.status)}`}>{statusLabel(change.status)}</span><span className="file-name">{node.name}</span><span className="file-stats">{change.added ? `+${change.added}` : ''}{change.deleted ? ` −${change.deleted}` : ''}</span></button>;
+  return <button className={'file-row tree-file' + (change.path === selectedPath ? ' is-active' : '') + (reviewed.has(change.path) ? ' is-reviewed' : '')} style={{ '--tree-level': level }} onClick={() => onSelect(change.path)} type="button"><span className={'file-status status-' + statusClass(change.status)}>{statusLabel(change.status)}</span><span className="file-name">{node.name}</span><span className="file-stats">{change.added ? '+' + change.added : ''}{change.deleted ? ' −' + change.deleted : ''}</span></button>;
 }
 function ErrorBoundary({ children }) { return children; }
 createRoot(document.getElementById('root')).render(<ErrorBoundary><App /></ErrorBoundary>);
