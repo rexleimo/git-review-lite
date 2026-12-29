@@ -10,6 +10,7 @@ import { Badge, Card } from 'wild-ui/components/surfaces';
 import { Theme } from 'wild-ui/components/theme';
 import 'wild-ui/styles.css';
 import './style.css';
+import { CommandPalette } from './components/CommandPalette.jsx';
 import { FileTreePanel } from './components/FileTreePanel.jsx';
 import IdeaDiffViewer from './components/IdeaDiffViewer.jsx';
 import MediaFileViewer from './components/MediaFileViewer.jsx';
@@ -46,7 +47,7 @@ const TEXT_EXTS = new Set([
 ]);
 const CODE_BASENAMES = new Set(['Makefile', 'Dockerfile', 'Jenkinsfile', 'Procfile', 'Vagrantfile', 'Gemfile', 'Rakefile', 'Taskfile']);
 const TEXT_BASENAMES = new Set(['LICENSE', 'README', 'AUTHORS', 'NOTICE', 'CHANGELOG']);
-const DIRECT_MEDIA_KINDS = new Set(['video', 'image', 'audio', 'pdf', 'font']);
+const DIRECT_MEDIA_KINDS = new Set(['video', 'image', 'audio', 'pdf', 'font', 'sqlite']);
 const PREVIEWABLE_DIFF_KINDS = new Set(['markdown', 'table', 'svg', 'html', 'mermaid', 'log']);
 
 function safeGet(key) {
@@ -286,6 +287,12 @@ function App() {
   const [branchPopoverOpen, setBranchPopoverOpen] = useState(false);
   const [newBranchName, setNewBranchName] = useState('');
   const [branchStartCommit, setBranchStartCommit] = useState(null);
+
+  // Worktrees, Recent Repos & Command Palette state (Winc-inspired)
+  const [worktrees, setWorktrees] = useState([]);
+  const [recentRepos, setRecentRepos] = useState([]);
+  const [repoPopoverOpen, setRepoPopoverOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   // Confirm AlertDialog state
   const [confirmDialog, setConfirmDialog] = useState(null);
@@ -553,11 +560,13 @@ function App() {
           return;
         }
 
-        const [commitList, fileList, groupsData, branchesResult] = await Promise.all([
+        const [commitList, fileList, groupsData, branchesResult, worktreeList, recentList] = await Promise.all([
           gitClient.commits(50).catch(() => []),
           gitClient.repoFiles().catch(() => []),
           gitClient.workingGroups().catch(() => ({ staged: [], unstaged: [] })),
           gitClient.branches().catch(() => ({ current: currentRepo.branch || '', locals: [] })),
+          gitClient.worktrees().catch(() => []),
+          gitClient.recentRepos().catch(() => []),
         ]);
 
         const safeCommits = Array.isArray(commitList) ? commitList : [];
@@ -577,6 +586,8 @@ function App() {
         setRepoFiles(safeRepoFiles);
         setWorkingGroups(safeGroups);
         setBranchesData(safeBranches);
+        setWorktrees(Array.isArray(worktreeList) ? worktreeList : []);
+        setRecentRepos(Array.isArray(recentList) ? recentList : []);
         setReviewed(collectReviewedPaths(currentRepo, combined, safeRepoFiles));
         setNotedPaths(collectNotedPaths(currentRepo, combined, safeRepoFiles));
 
@@ -1059,6 +1070,70 @@ function App() {
     setBranchPopoverOpen(true);
   }, []);
 
+  const handleSwitchRepository = useCallback(
+    async targetPath => {
+      if (!targetPath) return;
+      setRepoPopoverOpen(false);
+      await runGitAction('切换仓库/Worktree', () => gitClient.switchRepository(targetPath), {
+        onSuccess: info => showNotice('success', `已切换到 ${info?.name || targetPath}`),
+        refreshOpts: {
+          preferredPath: '',
+          preferredScope: null,
+          preferredCommitHash: '',
+          autoSelectLatestIfClean: true,
+        },
+      });
+    },
+    [runGitAction, showNotice]
+  );
+
+  const handleJumpToCommit = useCallback(
+    async (hash, filePath = '') => {
+      if (!hash) return;
+      setSidebarTab('history');
+      setSelectedCommitHash(hash);
+      setViewerOverride(null);
+      const files = await loadCommitFiles(hash);
+      setScope({ mode: 'commit', commit: hash });
+      const matched = filePath && files.some(f => f.path === filePath);
+      setSelectedPath(matched ? filePath : files[0]?.path || filePath || '');
+    },
+    [loadCommitFiles]
+  );
+
+  const handleStageHunk = useCallback(
+    async patchText => {
+      if (!selectedPath || !patchText) return;
+      await runGitAction('暂存单块', () => gitClient.stageHunk(selectedPath, patchText), {
+        onSuccess: () => showNotice('success', `已暂存单个变更块：${selectedPath}`),
+        refreshOpts: { preferredPath: selectedPath, preferredScope: scope },
+      });
+    },
+    [runGitAction, scope, selectedPath, showNotice]
+  );
+
+  const handleUnstageHunk = useCallback(
+    async patchText => {
+      if (!selectedPath || !patchText) return;
+      await runGitAction('撤回单块', () => gitClient.unstageHunk(selectedPath, patchText), {
+        onSuccess: () => showNotice('success', `已撤回单个变更块：${selectedPath}`),
+        refreshOpts: { preferredPath: selectedPath, preferredScope: scope },
+      });
+    },
+    [runGitAction, scope, selectedPath, showNotice]
+  );
+
+  useEffect(() => {
+    const onGlobalKey = event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen(v => !v);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
+
   const handleSidebarTabChange = useCallback(
     async nextTab => {
       setSidebarTab(nextTab);
@@ -1254,9 +1329,72 @@ function App() {
                 </div>
               </div>
 
-              <div className="repo-summary" title={repo?.path || ''}>
-                <strong className="repo-name">{repoName}</strong>
-              </div>
+              <Popover.Root open={repoPopoverOpen} onOpenChange={setRepoPopoverOpen}>
+                <Popover.Trigger
+                  render={
+                    <button
+                      type="button"
+                      className="repo-summary-btn"
+                      title={repo?.path ? `切换仓库或 Worktree：${repo.path}` : '切换仓库'}
+                    >
+                      <strong className="repo-name">{repoName}</strong>
+                      {worktrees.length > 1 ? <span className="repo-wt-chip">WT {worktrees.length}</span> : null}
+                      <span aria-hidden="true">▾</span>
+                    </button>
+                  }
+                />
+                <Popover.Content side="bottom" align="start" sideOffset={6} className="repo-popover">
+                  {worktrees.length > 0 ? (
+                    <div className="repo-popover-section">
+                      <div className="repo-popover-title">Git Worktree ({worktrees.length})</div>
+                      <div className="repo-popover-list">
+                        {worktrees.map(wt => (
+                          <button
+                            key={wt.path}
+                            type="button"
+                            className={'repo-popover-item' + (wt.isCurrent ? ' is-current' : '')}
+                            onClick={() => handleSwitchRepository(wt.path)}
+                            disabled={gitBusy}
+                          >
+                            <span className="repo-popover-item-name">
+                              {wt.isCurrent ? '✓ ' : ''}
+                              {wt.branch} {wt.isMain ? '(主)' : '(WT)'}
+                            </span>
+                            <span className="repo-popover-item-path">{wt.path}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                  {recentRepos.length > 0 ? (
+                    <div className="repo-popover-section">
+                      <div className="repo-popover-title">最近仓库 ({recentRepos.length})</div>
+                      <div className="repo-popover-list">
+                        {recentRepos.map(item => (
+                          <button
+                            key={item.path}
+                            type="button"
+                            className={'repo-popover-item' + (item.isCurrent ? ' is-current' : '')}
+                            onClick={() => handleSwitchRepository(item.path)}
+                            disabled={gitBusy}
+                          >
+                            <span className="repo-popover-item-name">
+                              {item.isCurrent ? '✓ ' : ''}
+                              {item.name}
+                            </span>
+                            <span className="repo-popover-item-path">{item.path}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                  {canChooseRepository ? (
+                    <Button size="xs" variant="secondary" onClick={() => { setRepoPopoverOpen(false); handleChooseRepository(); }}>
+                      打开其他本地仓库…
+                    </Button>
+                  ) : null}
+                </Popover.Content>
+              </Popover.Root>
             </div>
 
             <div className="topbar-git-bar">
@@ -1370,6 +1508,14 @@ function App() {
             </div>
 
             <div className="top-actions">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setPaletteOpen(true)}
+                title="打开全局命令面板 (Ctrl/Cmd + K)"
+              >
+                Ctrl+K
+              </Button>
               <Button
                 size="sm"
                 variant="secondary"
@@ -1545,6 +1691,13 @@ function App() {
                     canApplyToFile={isWorkingDiffMode}
                     applyingFile={applyingFile}
                     onApplyToFile={isWorkingDiffMode ? requestApplyToFile : undefined}
+                    blameScopeRef={scope.mode === 'commit' ? scope.commit : ''}
+                    onJumpToCommit={handleJumpToCommit}
+                    canStageHunk={scope.mode === 'unstaged' && !selectedChange?.untracked && !selectedChange?.conflict}
+                    canUnstageHunk={scope.mode === 'staged' && !selectedChange?.conflict}
+                    hunkBusy={gitBusy}
+                    onStageHunk={handleStageHunk}
+                    onUnstageHunk={handleUnstageHunk}
                   />
                 )}
               </Card>
@@ -1586,6 +1739,25 @@ function App() {
               {scope.mode === 'commit' ? '历史提交 · 只读审查' : '本地工作区 · 写操作需确认'}
             </span>
           </footer>
+
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            repoFiles={repoFiles}
+            changes={combinedWorkingChanges}
+            branches={localBranches}
+            worktrees={worktrees}
+            recentRepos={recentRepos}
+            theme={theme}
+            onSelectFile={handleSelectFile}
+            onCheckoutBranch={handleCheckoutBranch}
+            onSwitchRepo={handleSwitchRepository}
+            onToggleTheme={() => setTheme(current => (current === 'dark' ? 'light' : 'dark'))}
+            onSwitchTab={handleSidebarTabChange}
+            onRefresh={handleRefresh}
+            onStageAll={workingGroups.unstaged.length > 0 ? handleStageAll : undefined}
+            onToggleSidebar={() => setSidebarOpen(value => !value)}
+          />
 
           <AlertDialog.Root
             open={Boolean(confirmDialog)}

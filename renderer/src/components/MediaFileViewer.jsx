@@ -10,6 +10,7 @@ import {
   Spinner,
 } from 'wild-ui';
 import { renderMermaidSVG } from 'beautiful-mermaid';
+import { gitClient } from '../lib/git-client.js';
 import { parseMarkdown } from '../lib/markdown-render.js';
 import { parseLogLines, parseStructuredData } from '../lib/structured-view.js';
 import { detectLanguage, tokenizeSyntaxLine } from '../lib/syntax-highlight.js';
@@ -72,6 +73,7 @@ const KIND_LABELS = {
   html: 'HTML',
   pdf: 'PDF',
   log: '日志',
+  sqlite: 'SQLite',
   code: '源码',
   text: '文本',
   binary: '二进制',
@@ -89,10 +91,16 @@ const KIND_BADGE_TONES = {
   html: 'warning',
   pdf: 'danger',
   log: 'warning',
+  sqlite: 'info',
   code: 'neutral',
   text: 'neutral',
   binary: 'neutral',
 };
+
+const SQLITE_VIEW_OPTIONS = [
+  { value: 'data', label: '数据表' },
+  { value: 'schema', label: '表结构' },
+];
 
 const TABLE_MODE_OPTIONS = [
   { value: 'table', label: '表格' },
@@ -514,6 +522,7 @@ function inferFileKind(file) {
   if (/\.(mmd|mermaid)$/.test(name)) return 'mermaid';
   if (/\.log$/.test(name)) return 'log';
   if (/\.(csv|tsv)$/.test(name)) return 'table';
+  if (/\.(db|sqlite|sqlite3|db3)$/.test(name)) return 'sqlite';
   if (/\.(html?|xhtml)$/.test(name)) return 'html';
   if (file.binary) return 'binary';
   if (detectLanguage(name)) return 'code';
@@ -847,6 +856,50 @@ export default function MediaFileViewer({
   const [fontError, setFontError] = useState(false);
   const [wrapLines, setWrapLines] = useState(false);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
+
+  // SQLite read-only viewer state
+  const [sqliteData, setSqliteData] = useState(null);
+  const [sqliteLoading, setSqliteLoading] = useState(false);
+  const [sqliteError, setSqliteError] = useState('');
+  const [sqliteTable, setSqliteTable] = useState('');
+  const [sqliteOffset, setSqliteOffset] = useState(0);
+  const [sqliteView, setSqliteView] = useState('data');
+  const SQLITE_PAGE_SIZE = 100;
+
+  useEffect(() => {
+    setSqliteTable('');
+    setSqliteOffset(0);
+    setSqliteView('data');
+    setSqliteData(null);
+    setSqliteError('');
+  }, [filePath]);
+
+  useEffect(() => {
+    if (kind !== 'sqlite' || !filePath) return undefined;
+    let cancelled = false;
+    setSqliteLoading(true);
+    setSqliteError('');
+    gitClient
+      .readSqlite(filePath, { table: sqliteTable, limit: SQLITE_PAGE_SIZE, offset: sqliteOffset })
+      .then((res) => {
+        if (cancelled) return;
+        setSqliteData(res);
+        if (!sqliteTable && res?.activeTable) {
+          setSqliteTable(res.activeTable);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setSqliteError(err?.message || String(err));
+        setSqliteData(null);
+      })
+      .finally(() => {
+        if (!cancelled) setSqliteLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [kind, filePath, sqliteTable, sqliteOffset]);
 
   const videoRef = useRef(null);
   const copyTimerRef = useRef(0);
@@ -2036,6 +2089,162 @@ export default function MediaFileViewer({
                 </p>
               </div>
             )}
+          </div>
+        </div>
+      );
+    }
+
+    if (kind === 'sqlite') {
+      if (sqliteLoading && !sqliteData) {
+        return (
+          <div className="media-state">
+            <div className="media-state-card">
+              <Spinner label="正在读取 SQLite 数据库…" size="md" />
+            </div>
+          </div>
+        );
+      }
+      if (sqliteError) {
+        return (
+          <div className="media-state">
+            <div className="media-state-card">
+              <Empty variant="error" title="无法读取 SQLite 数据库" description={sqliteError} />
+            </div>
+          </div>
+        );
+      }
+      const tables = Array.isArray(sqliteData?.tables) ? sqliteData.tables : [];
+      const activeMeta = tables.find((t) => t.name === (sqliteData?.activeTable || sqliteTable)) || tables[0] || null;
+      const totalRows = Number(sqliteData?.totalRows ?? 0);
+      const startRow = totalRows === 0 ? 0 : sqliteOffset + 1;
+      const endRow = Math.min(totalRows, sqliteOffset + (sqliteData?.rows?.length || 0));
+      return (
+        <div className="sqlite-viewer" role="region" aria-label="SQLite 只读数据库查看器">
+          <aside className="sqlite-sidebar">
+            <div className="sqlite-sidebar-head">
+              <span>数据表</span>
+              <Badge tone="neutral">{tables.length}</Badge>
+            </div>
+            <div className="sqlite-table-list">
+              {tables.length === 0 ? (
+                <div className="media-log-empty">数据库中暂无用户表</div>
+              ) : (
+                tables.map((t) => (
+                  <button
+                    key={t.name}
+                    type="button"
+                    className={'sqlite-table-btn' + (activeMeta?.name === t.name ? ' is-active' : '')}
+                    onClick={() => {
+                      setSqliteTable(t.name);
+                      setSqliteOffset(0);
+                    }}
+                    title={`${t.name} (${t.type})`}
+                  >
+                    <span className="sqlite-table-name">{t.name}</span>
+                    <span className="sqlite-table-count">{t.rowCount}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </aside>
+          <div className="sqlite-main">
+            <div className="sqlite-toolbar">
+              <div className="sqlite-pager">
+                <strong>{activeMeta?.name || '未选择表'}</strong>
+                <Segmented
+                  label="SQLite 视图"
+                  options={SQLITE_VIEW_OPTIONS}
+                  value={sqliteView}
+                  onValueChange={setSqliteView}
+                />
+              </div>
+              {sqliteView === 'data' && activeMeta ? (
+                <div className="sqlite-pager">
+                  <span>{startRow}–{endRow} / {totalRows}</span>
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    disabled={sqliteOffset <= 0 || sqliteLoading}
+                    onClick={() => setSqliteOffset((o) => Math.max(0, o - SQLITE_PAGE_SIZE))}
+                  >
+                    上一页
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    disabled={sqliteOffset + SQLITE_PAGE_SIZE >= totalRows || sqliteLoading}
+                    onClick={() => setSqliteOffset((o) => o + SQLITE_PAGE_SIZE)}
+                  >
+                    下一页
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+            <div className="media-table-wrap">
+              {!activeMeta ? (
+                <div className="media-log-empty">请选择左侧数据表查看内容</div>
+              ) : sqliteView === 'schema' ? (
+                <table className="media-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>列名</th>
+                      <th>类型</th>
+                      <th>非空</th>
+                      <th>主键</th>
+                      <th>默认值</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeMeta.columns.map((col, idx) => (
+                      <tr key={col.name}>
+                        <td className="media-table-rownum">{idx + 1}</td>
+                        <td><strong>{col.name}</strong></td>
+                        <td>{col.type || 'ANY'}</td>
+                        <td>{col.notnull ? 'NOT NULL' : 'NULL'}</td>
+                        <td>{col.pk ? `PK (${col.pk})` : ''}</td>
+                        <td>{col.defaultValue ?? ''}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (sqliteData?.rows || []).length === 0 ? (
+                <div className="media-log-empty">此表当前无数据行</div>
+              ) : (
+                <table className="media-table">
+                  <thead>
+                    <tr>
+                      <th className="media-table-rownum">#</th>
+                      {(sqliteData?.columns || []).map((col) => (
+                        <th key={col}>{col}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(sqliteData?.rows || []).map((row, rIdx) => (
+                      <tr key={rIdx}>
+                        <td className="media-table-rownum">{sqliteOffset + rIdx + 1}</td>
+                        {row.map((val, cIdx) => (
+                          <td key={cIdx}>
+                            {val === null ? (
+                              <span className="sqlite-null-cell">NULL</span>
+                            ) : (
+                              String(val)
+                            )}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="media-meta-strip">
+              <span className="media-meta-item">只读模式</span>
+              <span className="media-meta-item">大小：{formatBytes(fileSize)}</span>
+              {activeMeta && <span className="media-meta-item">列数：{activeMeta.columns.length}</span>}
+              {activeMeta && <span className="media-meta-item">总行数：{activeMeta.rowCount}</span>}
+            </div>
           </div>
         </div>
       );

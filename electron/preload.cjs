@@ -32,4 +32,11 @@ contextBridge.exposeInMainWorld('gitReview', {
   fetchRemote: () => ipcRenderer.invoke('fetch-remote'),
   applyFileContent: (filePath, content, markResolved = false) =>
     ipcRenderer.invoke('apply-file-content', { filePath, content, markResolved }),
+  fileBlame: (filePath, ref) => ipcRenderer.invoke('file-blame', { filePath, ref }),
+  worktrees: () => ipcRenderer.invoke('worktrees'),
+  recentRepos: () => ipcRenderer.invoke('recent-repos'),
+  switchRepository: (repoPath) => ipcRenderer.invoke('switch-repository', repoPath),
+  readSqlite: (filePath, options = {}) => ipcRenderer.invoke('read-sqlite', { filePath, ...options }),
+  stageHunk: (filePath, patchText) => ipcRenderer.invoke('stage-hunk', { filePath, patchText }),
+  unstageHunk: (filePath, patchText) => ipcRenderer.invoke('unstage-hunk', { filePath, patchText }),
 });

@@ -9,10 +9,24 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const gitService = require('../electron/git-service.cjs');
 
+let activeRepoRoot = process.env.GIT_REVIEW_REPO
+  ? path.resolve(process.env.GIT_REVIEW_REPO)
+  : path.resolve(root, '..');
+let recentRepos = [activeRepoRoot];
+
+function rememberRepo(repoPath) {
+  const resolved = path.resolve(repoPath);
+  const key = resolved.toLowerCase();
+  const next = [resolved];
+  for (const item of recentRepos) {
+    if (path.resolve(item).toLowerCase() !== key) next.push(item);
+    if (next.length >= 10) break;
+  }
+  recentRepos = next;
+}
+
 function resolveRepoRootForRequest() {
-  return process.env.GIT_REVIEW_REPO
-    ? path.resolve(process.env.GIT_REVIEW_REPO)
-    : path.resolve(root, '..');
+  return activeRepoRoot;
 }
 
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
@@ -219,6 +233,39 @@ function gitReviewApiPlugin() {
             return sendJson(res, 200, gitService.getBranches(repoRoot));
           }
 
+          if (pathname === '/blame' && req.method === 'GET') {
+            const filePath = reqUrl.searchParams.get('path') || '';
+            if (!filePath) return sendJson(res, 400, { error: '缺少 path 参数' });
+            const ref = reqUrl.searchParams.get('ref') || undefined;
+            return sendJson(res, 200, gitService.getFileBlame(repoRoot, filePath, ref));
+          }
+
+          if (pathname === '/worktrees' && req.method === 'GET') {
+            return sendJson(res, 200, gitService.getWorktrees(repoRoot));
+          }
+
+          if (pathname === '/recent-repos' && req.method === 'GET') {
+            const currentKey = path.resolve(repoRoot).toLowerCase();
+            return sendJson(
+              res,
+              200,
+              recentRepos.map((p) => ({
+                path: p,
+                name: path.basename(p) || p,
+                isCurrent: path.resolve(p).toLowerCase() === currentKey,
+              }))
+            );
+          }
+
+          if (pathname === '/sqlite' && req.method === 'GET') {
+            const filePath = reqUrl.searchParams.get('path') || '';
+            if (!filePath) return sendJson(res, 400, { error: '缺少 path 参数' });
+            const table = reqUrl.searchParams.get('table') || '';
+            const limit = Number(reqUrl.searchParams.get('limit') || 100);
+            const offset = Number(reqUrl.searchParams.get('offset') || 0);
+            return sendJson(res, 200, gitService.readSqliteDatabase(repoRoot, filePath, { table, limit, offset }));
+          }
+
           const postRoutes = new Map([
             ['/checkout', (body) => gitService.checkoutBranch(repoRoot, body.name)],
             ['/create-branch', (body) => gitService.createBranch(repoRoot, body.name, body.startPoint)],
@@ -232,6 +279,14 @@ function gitReviewApiPlugin() {
             ['/push', () => gitService.pushRemote(repoRoot)],
             ['/fetch', () => gitService.fetchRemote(repoRoot)],
             ['/apply-file', (body) => gitService.applyFileContent(repoRoot, body.filePath ?? body.path, body.content, Boolean(body.markResolved))],
+            ['/switch-repository', (body) => {
+              const nextRoot = gitService.resolveRepoRoot(String(body.path || ''));
+              activeRepoRoot = nextRoot;
+              rememberRepo(nextRoot);
+              return gitService.getRepositoryInfo(nextRoot);
+            }],
+            ['/stage-hunk', (body) => gitService.stageHunk(repoRoot, body.filePath ?? body.path, body.patchText)],
+            ['/unstage-hunk', (body) => gitService.unstageHunk(repoRoot, body.filePath ?? body.path, body.patchText)],
           ]);
 
           if (postRoutes.has(pathname) && req.method === 'POST') {

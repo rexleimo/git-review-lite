@@ -179,6 +179,59 @@ export const gitClient = {
       markResolved: Boolean(markResolved),
     });
   },
+
+  async fileBlame(filePath, ref = '') {
+    if (isElectron && typeof ipc.fileBlame === 'function') {
+      return ipc.fileBlame(filePath, ref || undefined);
+    }
+    const params = new URLSearchParams({ path: filePath });
+    if (ref) params.set('ref', ref);
+    return fetchJson('/api/git/blame?' + params.toString());
+  },
+
+  async worktrees() {
+    if (isElectron && typeof ipc.worktrees === 'function') return ipc.worktrees();
+    return fetchJson('/api/git/worktrees');
+  },
+
+  async recentRepos() {
+    if (isElectron && typeof ipc.recentRepos === 'function') return ipc.recentRepos();
+    return fetchJson('/api/git/recent-repos');
+  },
+
+  async switchRepository(repoPath) {
+    if (isElectron && typeof ipc.switchRepository === 'function') {
+      return ipc.switchRepository(repoPath);
+    }
+    return postJson('/api/git/switch-repository', { path: repoPath });
+  },
+
+  async readSqlite(filePath, { table = '', limit = 100, offset = 0 } = {}) {
+    if (isElectron && typeof ipc.readSqlite === 'function') {
+      return ipc.readSqlite(filePath, { table, limit, offset });
+    }
+    const params = new URLSearchParams({
+      path: filePath,
+      limit: String(limit),
+      offset: String(offset),
+    });
+    if (table) params.set('table', table);
+    return fetchJson('/api/git/sqlite?' + params.toString());
+  },
+
+  async stageHunk(filePath, patchText) {
+    if (isElectron && typeof ipc.stageHunk === 'function') {
+      return ipc.stageHunk(filePath, patchText);
+    }
+    return postJson('/api/git/stage-hunk', { path: filePath, patchText });
+  },
+
+  async unstageHunk(filePath, patchText) {
+    if (isElectron && typeof ipc.unstageHunk === 'function') {
+      return ipc.unstageHunk(filePath, patchText);
+    }
+    return postJson('/api/git/unstage-hunk', { path: filePath, patchText });
+  },
 };
 
 export default gitClient;

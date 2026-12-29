@@ -32,6 +32,7 @@ const KIND_CHIP_LABELS = {
   table: 'TBL',
   html: 'HTM',
   pdf: 'PDF',
+  sqlite: 'DB',
   binary: 'BIN',
 };
 
@@ -174,7 +175,7 @@ function matchesFileTypeFilter(file, filter) {
     return kind === 'video' || kind === 'image' || kind === 'svg' || kind === 'audio' || kind === 'font';
   }
   if (filter === 'doc') {
-    return kind === 'markdown' || kind === 'pdf' || kind === 'table' || kind === 'text' || kind === 'log';
+    return kind === 'markdown' || kind === 'pdf' || kind === 'table' || kind === 'text' || kind === 'log' || kind === 'sqlite';
   }
   if (filter === 'code') {
     return kind === 'code' || kind === 'html' || kind === 'mermaid';

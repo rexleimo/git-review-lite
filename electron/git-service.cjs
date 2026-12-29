@@ -77,6 +77,7 @@ const SVG_EXTS = new Set(['.svg']);
 const MARKDOWN_EXTS = new Set(['.md', '.mdx', '.markdown']);
 const MERMAID_EXTS = new Set(['.mmd', '.mermaid']);
 const LOG_EXTS = new Set(['.log']);
+const SQLITE_EXTS = new Set(['.db', '.sqlite', '.sqlite3', '.db3']);
 const CODE_EXTS = new Set([
   '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
   '.json', '.jsonc', '.css', '.scss', '.sass', '.less',
@@ -122,7 +123,7 @@ const BINARY_FORMAT_LABELS = new Map([
   ['.class', 'Java 字节码'],
   ['.jar', 'JAR 归档'],
 ]);
-const NON_TEXT_KINDS = new Set(['video', 'image', 'audio', 'pdf', 'font', 'binary']);
+const NON_TEXT_KINDS = new Set(['video', 'image', 'audio', 'pdf', 'font', 'binary', 'sqlite']);
 
 let cachedGitBinary = null;
 
@@ -190,11 +191,18 @@ function runGitWrite(repoPath, args, options = {}) {
   };
 
   try {
+    const stdinBuf =
+      options.input !== undefined
+        ? typeof options.input === 'string'
+          ? Buffer.from(options.input, 'utf8')
+          : options.input
+        : undefined;
     const buf = execFileSync(gitBinary, fullArgs, {
       cwd: repoPath || undefined,
       maxBuffer: options.maxBuffer || MAX_DIFF_BUFFER,
       encoding: 'buffer',
-      stdio: ['ignore', 'pipe', 'pipe'],
+      input: stdinBuf,
+      stdio: [stdinBuf !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       env,
       windowsHide: true,
     });
@@ -370,6 +378,9 @@ function classifyFile(filePath, fullPathOpt) {
   }
   if (LOG_EXTS.has(rawExt)) {
     return { ext: rawExt, kind: 'log', mime: 'text/plain; charset=utf-8', formatLabel: 'LOG 日志' };
+  }
+  if (SQLITE_EXTS.has(rawExt)) {
+    return { ext: rawExt, kind: 'sqlite', mime: 'application/x-sqlite3', formatLabel: 'SQLite 数据库' };
   }
   if (TABLE_MIME_BY_EXT.has(rawExt)) {
     return { ext: rawExt, kind: 'table', mime: TABLE_MIME_BY_EXT.get(rawExt), formatLabel: `${rawExt.slice(1).toUpperCase()} 表格` };
@@ -2037,6 +2048,352 @@ function getFileDiff(repoPath, filePath, scope = { mode: 'working' }) {
   return result;
 }
 
+function normalizePathForCompare(p) {
+  return path.resolve(String(p || '')).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function parseBlamePorcelain(output) {
+  if (!output || typeof output !== 'string') return [];
+  const rawLines = output.replace(/\r\n/g, '\n').split('\n');
+  const commits = new Map();
+  const lines = [];
+  let currentHash = '';
+  let currentLine = 0;
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const row = rawLines[i];
+    if (!row) continue;
+
+    if (row.startsWith('\t')) {
+      const meta = commits.get(currentHash) || {
+        hash: currentHash,
+        shortHash: currentHash.slice(0, 7),
+        author: '',
+        authorTime: 0,
+        summary: '',
+      };
+      const isZero = /^0{40}$/.test(currentHash);
+      lines.push({
+        line: currentLine,
+        hash: currentHash,
+        shortHash: isZero ? '工作区' : currentHash.slice(0, 7),
+        author: isZero ? '未提交改动' : (meta.author || 'Unknown'),
+        authorTime: meta.authorTime || 0,
+        summary: isZero ? '当前工作区尚未提交的修改' : (meta.summary || ''),
+        uncommitted: isZero,
+      });
+      continue;
+    }
+
+    const headerMatch = /^([0-9a-f]{40})\s+\d+\s+(\d+)/.exec(row);
+    if (headerMatch) {
+      currentHash = headerMatch[1];
+      currentLine = Number(headerMatch[2]);
+      if (!commits.has(currentHash)) {
+        commits.set(currentHash, {
+          hash: currentHash,
+          shortHash: currentHash.slice(0, 7),
+          author: '',
+          authorTime: 0,
+          summary: '',
+        });
+      }
+      continue;
+    }
+
+    if (currentHash) {
+      const meta = commits.get(currentHash);
+      if (row.startsWith('author ')) {
+        meta.author = row.slice(7);
+      } else if (row.startsWith('author-time ')) {
+        const ts = Number(row.slice(12));
+        if (Number.isFinite(ts)) meta.authorTime = ts;
+      } else if (row.startsWith('summary ')) {
+        meta.summary = row.slice(8);
+      }
+    }
+  }
+
+  return lines;
+}
+
+function getFileBlame(repoPath, filePath, ref) {
+  const root = resolveRepoRoot(repoPath);
+  const { posixPath } = validateRelativePath(root, filePath);
+  const args = ['blame', '--porcelain'];
+  let resolvedRef = 'WORKING';
+  if (typeof ref === 'string' && ref.trim() && ref.trim() !== 'WORKING') {
+    const cleanRef = ref.trim();
+    if (!/^[A-Za-z0-9._/^~:-]+$/.test(cleanRef) || cleanRef.startsWith('-')) {
+      throw createCodedError('无效的 Git 引用', 'INVALID_REF');
+    }
+    args.push(cleanRef);
+    resolvedRef = cleanRef;
+  }
+  args.push('--', posixPath);
+
+  const output = runGit(root, args, { allowFail: true });
+  if (output === null) {
+    return {
+      supported: false,
+      path: posixPath,
+      ref: resolvedRef,
+      lines: [],
+      reason: '此文件尚未提交或无法执行 Git Blame',
+    };
+  }
+  return {
+    supported: true,
+    path: posixPath,
+    ref: resolvedRef,
+    lines: parseBlamePorcelain(output),
+  };
+}
+
+function parseWorktreePorcelain(output, currentRoot = '') {
+  if (!output || typeof output !== 'string') return [];
+  const normCurrent = currentRoot ? normalizePathForCompare(currentRoot) : '';
+  const blocks = output.replace(/\r\n/g, '\n').trim().split(/\n\n+/);
+  const worktrees = [];
+
+  blocks.forEach((block, idx) => {
+    const rows = block.split('\n').filter(Boolean);
+    const entry = {
+      path: '',
+      name: '',
+      branch: '',
+      head: '',
+      shortHash: '',
+      bare: false,
+      detached: false,
+      isCurrent: false,
+      isMain: idx === 0,
+    };
+    for (const row of rows) {
+      if (row.startsWith('worktree ')) {
+        entry.path = row.slice(9).trim();
+        entry.name = path.basename(entry.path) || entry.path;
+      } else if (row.startsWith('HEAD ')) {
+        entry.head = row.slice(5).trim();
+        entry.shortHash = entry.head.slice(0, 7);
+      } else if (row.startsWith('branch ')) {
+        const ref = row.slice(7).trim();
+        entry.branch = ref.replace(/^refs\/heads\//, '');
+      } else if (row === 'bare') {
+        entry.bare = true;
+      } else if (row === 'detached') {
+        entry.detached = true;
+      }
+    }
+    if (entry.path) {
+      if (!entry.branch) {
+        entry.branch = entry.detached ? (entry.shortHash || 'HEAD') : (entry.bare ? 'bare' : 'HEAD');
+      }
+      entry.isCurrent = normCurrent ? normalizePathForCompare(entry.path) === normCurrent : false;
+      worktrees.push(entry);
+    }
+  });
+
+  return worktrees;
+}
+
+function getWorktrees(repoPath) {
+  const root = resolveRepoRoot(repoPath);
+  const output = runGit(root, ['worktree', 'list', '--porcelain'], { allowFail: true });
+  if (output === null) {
+    return [];
+  }
+  return parseWorktreePorcelain(output, root);
+}
+
+function quoteSqliteIdent(ident) {
+  return `"${String(ident).replace(/"/g, '""')}"`;
+}
+
+function serializeSqliteCell(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'bigint') return value.toString();
+  if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
+    return `[BLOB ${value.byteLength} B]`;
+  }
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return value;
+}
+
+function readSqliteDatabase(repoPath, filePath, options = {}) {
+  const root = resolveRepoRoot(repoPath);
+  const { posixPath } = validateRelativePath(root, filePath);
+  const resolved = resolveSafeRepoFilePath(root, filePath);
+  const stat = fs.statSync(resolved.fullPath);
+
+  let DatabaseSync;
+  try {
+    ({ DatabaseSync } = require('node:sqlite'));
+  } catch (error) {
+    throw createCodedError(
+      `当前运行环境不支持内置 SQLite 读取：${error.message || error}`,
+      'SQLITE_UNAVAILABLE'
+    );
+  }
+
+  const rawLimit = options && options.limit !== undefined ? Number(options.limit) : 100;
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 100;
+  const rawOffset = options && options.offset !== undefined ? Number(options.offset) : 0;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+
+  let db;
+  try {
+    db = new DatabaseSync(resolved.fullPath, { readOnly: true });
+    const tableRows = db
+      .prepare(
+        "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name"
+      )
+      .all();
+
+    const tables = tableRows.map((row) => {
+      const name = String(row.name);
+      const qName = quoteSqliteIdent(name);
+      let rowCount = 0;
+      try {
+        const countRes = db.prepare(`SELECT COUNT(*) AS cnt FROM ${qName}`).get();
+        rowCount = Number(countRes?.cnt ?? 0);
+      } catch {
+        rowCount = 0;
+      }
+      let columns = [];
+      try {
+        columns = db
+          .prepare(`PRAGMA table_info(${qName})`)
+          .all()
+          .map((col) => ({
+            cid: Number(col.cid),
+            name: String(col.name),
+            type: String(col.type || ''),
+            notnull: Boolean(col.notnull),
+            pk: Number(col.pk || 0),
+            defaultValue: col.dflt_value === null ? null : String(col.dflt_value),
+          }));
+      } catch {
+        columns = [];
+      }
+      return {
+        name,
+        type: String(row.type || 'table'),
+        rowCount,
+        columns,
+      };
+    });
+
+    const requested = typeof options?.table === 'string' ? options.table : '';
+    const activeMeta = tables.find((t) => t.name === requested) || tables[0] || null;
+
+    let columns = [];
+    let rows = [];
+    let totalRows = 0;
+    if (activeMeta) {
+      columns = activeMeta.columns.map((c) => c.name);
+      totalRows = activeMeta.rowCount;
+      const qActive = quoteSqliteIdent(activeMeta.name);
+      const rawData = db
+        .prepare(`SELECT * FROM ${qActive} LIMIT ? OFFSET ?`)
+        .all(limit, offset);
+      if (columns.length === 0 && rawData.length > 0) {
+        columns = Object.keys(rawData[0]);
+      }
+      rows = rawData.map((item) => columns.map((col) => serializeSqliteCell(item[col])));
+    }
+
+    return {
+      path: posixPath,
+      name: resolved.name,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      tables,
+      activeTable: activeMeta ? activeMeta.name : '',
+      columns,
+      rows,
+      totalRows,
+      limit,
+      offset,
+    };
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // ignore close errors on read-only handle
+      }
+    }
+  }
+}
+
+function validateSingleFilePatch(posixPath, patchText) {
+  if (typeof patchText !== 'string' || !patchText.trim()) {
+    throw createCodedError('Patch 内容不能为空', 'INVALID_PATCH');
+  }
+  const normalized = patchText.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  let headerCount = 0;
+  for (const line of lines) {
+    if (line.startsWith('--- a/') || line.startsWith('+++ b/')) {
+      headerCount += 1;
+      const referenced = line.slice(6).trim();
+      if (referenced !== posixPath) {
+        throw createCodedError(`Patch 文件路径不匹配：${referenced}`, 'INVALID_PATCH');
+      }
+    }
+  }
+  if (headerCount < 2) {
+    throw createCodedError('Patch 缺少标准文件头', 'INVALID_PATCH');
+  }
+  return normalized.endsWith('\n') ? normalized : `${normalized}\n`;
+}
+
+function matchIndexLineEndings(root, posixPath, patchText) {
+  const indexBuf = runGitRaw(root, ['show', `:${posixPath}`], { allowFail: true });
+  const usesCrlf = Boolean(indexBuf && indexBuf.includes(Buffer.from('\r\n')));
+  if (!usesCrlf) return patchText;
+  // Convert only hunk body lines (space / + / -) to CRLF, keep patch headers clean or CRLF-compatible
+  return patchText
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => {
+      if (line.startsWith('--- ') || line.startsWith('+++ ') || line.startsWith('@@ ')) {
+        return line;
+      }
+      return line;
+    })
+    .join('\r\n');
+}
+
+function stageHunk(repoPath, filePath, patchText) {
+  const root = resolveRepoRoot(repoPath);
+  const { posixPath } = validateRelativePath(root, filePath);
+  const safePatch = validateSingleFilePatch(posixPath, patchText);
+  const alignedPatch = matchIndexLineEndings(root, posixPath, safePatch);
+  runGitWrite(root, ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', '-'], {
+    input: alignedPatch,
+  });
+  return { ok: true, path: posixPath, action: 'stage-hunk' };
+}
+
+function unstageHunk(repoPath, filePath, patchText) {
+  const root = resolveRepoRoot(repoPath);
+  const { posixPath } = validateRelativePath(root, filePath);
+  const safePatch = validateSingleFilePatch(posixPath, patchText);
+  const alignedPatch = matchIndexLineEndings(root, posixPath, safePatch);
+  runGitWrite(root, ['apply', '--cached', '--reverse', '--unidiff-zero', '--whitespace=nowarn', '-'], {
+    input: alignedPatch,
+  });
+  return { ok: true, path: posixPath, action: 'unstage-hunk' };
+}
+
 module.exports = {
   resolveGitBinary,
   resolveRepoRoot,
@@ -2064,4 +2421,11 @@ module.exports = {
   readRepoFile,
   resolveSafeRepoFilePath,
   parseHttpRange,
+  parseBlamePorcelain,
+  getFileBlame,
+  parseWorktreePorcelain,
+  getWorktrees,
+  readSqliteDatabase,
+  stageHunk,
+  unstageHunk,
 };

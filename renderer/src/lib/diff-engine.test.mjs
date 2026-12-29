@@ -16,6 +16,7 @@ import {
   normalizeBlockState,
   getBlockResultLines,
   assembleThreeWayResult,
+  buildSingleBlockUnifiedPatch,
 } from './diff-engine.js';
 
 describe('splitLines & normalizeLine', () => {
@@ -801,5 +802,29 @@ describe('IDEA per-block state machine & smart insertion', () => {
       }).map((l) => l.text),
       ['L1', 'R1', 'R2']
     );
+  });
+});
+
+describe('buildSingleBlockUnifiedPatch', () => {
+  it('builds a valid unified patch for modify, insert, and delete blocks', () => {
+    const modBlocks = computeDiffBlocks('a\nb\nc\nd\ne\n', 'a\nb\nC_NEW\nd\ne\n');
+    const mod = modBlocks.find((b) => b.type === 'modify');
+    const modPatch = buildSingleBlockUnifiedPatch('src/demo.js', modBlocks, mod.id, { contextLines: 1 });
+    assert.ok(modPatch.includes('--- a/src/demo.js\n+++ b/src/demo.js\n@@ -2,3 +2,3 @@'));
+    assert.ok(modPatch.includes(' b\n-c\n+C_NEW\n d\n'));
+
+    const insBlocks = computeDiffBlocks('a\nb\n', 'a\nADDED\nb\n');
+    const ins = insBlocks.find((b) => b.type === 'insert');
+    const insPatch = buildSingleBlockUnifiedPatch('src/ins.js', insBlocks, ins.id, { contextLines: 1 });
+    assert.ok(insPatch.includes('@@ -1,2 +1,3 @@'));
+    assert.ok(insPatch.includes(' a\n+ADDED\n b\n'));
+
+    const delBlocks = computeDiffBlocks('ONE\nTWO\n', 'TWO\n');
+    const del = delBlocks.find((b) => b.type === 'delete');
+    const delPatch = buildSingleBlockUnifiedPatch('src/del.js', delBlocks, del.id, { contextLines: 1 });
+    assert.ok(delPatch.includes('@@ -1,2 +1,1 @@'));
+    assert.ok(delPatch.includes('-ONE\n TWO\n'));
+
+    assert.equal(buildSingleBlockUnifiedPatch('src/del.js', delBlocks, 'missing'), null);
   });
 });

@@ -22,6 +22,26 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWindow;
 let repositoryPath = '';
+let recentRepositories = [];
+
+function normalizeRecentList(list) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const key = path.resolve(raw).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(path.resolve(raw));
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+function recordRecentRepository(repoRoot) {
+  if (!repoRoot) return;
+  recentRepositories = normalizeRecentList([repoRoot, ...recentRepositories]);
+}
 
 function storagePath() {
   return path.join(app.getPath('userData'), 'state.json');
@@ -32,8 +52,10 @@ function loadStoredRepository() {
     const value = JSON.parse(fs.readFileSync(storagePath(), 'utf8'));
     const candidate = typeof value.repositoryPath === 'string' ? value.repositoryPath : '';
     repositoryPath = candidate ? gitService.resolveRepoRoot(candidate) : '';
+    recentRepositories = normalizeRecentList(value.recentRepositories);
   } catch {
     repositoryPath = '';
+    recentRepositories = [];
   }
   if (!repositoryPath) {
     const fallbackCandidate = process.env.GIT_REVIEW_REPO || process.cwd();
@@ -45,11 +67,16 @@ function loadStoredRepository() {
       }
     }
   }
+  if (repositoryPath) recordRecentRepository(repositoryPath);
 }
 
 function saveStoredRepository() {
   fs.mkdirSync(path.dirname(storagePath()), { recursive: true });
-  fs.writeFileSync(storagePath(), JSON.stringify({ repositoryPath }, null, 2), 'utf8');
+  fs.writeFileSync(
+    storagePath(),
+    JSON.stringify({ repositoryPath, recentRepositories }, null, 2),
+    'utf8'
+  );
 }
 
 function ensureRepository() {
@@ -77,6 +104,7 @@ function registerIpc() {
     if (result.canceled || !result.filePaths[0]) return null;
     const root = gitService.resolveRepoRoot(result.filePaths[0]);
     repositoryPath = root;
+    recordRecentRepository(root);
     saveStoredRepository();
     return gitService.getRepositoryInfo(root);
   });
@@ -162,6 +190,49 @@ function registerIpc() {
     const content = payload?.content;
     const markResolved = Boolean(payload?.markResolved);
     return gitService.applyFileContent(ensureRepository(), filePath, content, markResolved);
+  });
+
+  ipcMain.handle('file-blame', (_event, payload) => {
+    const filePath = typeof payload === 'string' ? payload : payload?.filePath;
+    const ref = typeof payload === 'object' && payload !== null ? payload.ref : undefined;
+    return gitService.getFileBlame(ensureRepository(), filePath, ref);
+  });
+
+  ipcMain.handle('worktrees', () => {
+    return gitService.getWorktrees(ensureRepository());
+  });
+
+  ipcMain.handle('recent-repos', () => {
+    return recentRepositories.map((p) => ({
+      path: p,
+      name: path.basename(p) || p,
+      isCurrent: Boolean(repositoryPath && path.resolve(p).toLowerCase() === path.resolve(repositoryPath).toLowerCase()),
+    }));
+  });
+
+  ipcMain.handle('switch-repository', (_event, targetPath) => {
+    const root = gitService.resolveRepoRoot(String(targetPath || ''));
+    repositoryPath = root;
+    recordRecentRepository(root);
+    saveStoredRepository();
+    return gitService.getRepositoryInfo(root);
+  });
+
+  ipcMain.handle('read-sqlite', (_event, payload) => {
+    const filePath = payload?.filePath;
+    return gitService.readSqliteDatabase(ensureRepository(), filePath, {
+      table: payload?.table,
+      limit: payload?.limit,
+      offset: payload?.offset,
+    });
+  });
+
+  ipcMain.handle('stage-hunk', (_event, payload) => {
+    return gitService.stageHunk(ensureRepository(), payload?.filePath, payload?.patchText);
+  });
+
+  ipcMain.handle('unstage-hunk', (_event, payload) => {
+    return gitService.unstageHunk(ensureRepository(), payload?.filePath, payload?.patchText);
   });
 }
 

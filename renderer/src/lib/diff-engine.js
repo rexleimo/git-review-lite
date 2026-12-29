@@ -1792,3 +1792,76 @@ export function assembleThreeWayResult(blocks, stateMap = {}) {
     stats,
   };
 }
+
+/**
+ * Build a minimal valid unified diff patch targeting ONLY `targetBlockId`
+ * from `computeDiffBlocks` output so `git apply --cached` can stage/unstage
+ * a single hunk cleanly.
+ */
+export function buildSingleBlockUnifiedPatch(
+  filePath,
+  twoWayBlocks,
+  targetBlockId,
+  { contextLines = 3 } = {}
+) {
+  if (!filePath || !Array.isArray(twoWayBlocks) || !targetBlockId) return null;
+  const idx = twoWayBlocks.findIndex((b) => b && b.id === targetBlockId);
+  if (idx === -1) return null;
+  const target = twoWayBlocks[idx];
+  if (target.type === 'equal' || target.type === 'fold') return null;
+
+  const cleanPath = String(filePath).replace(/\\/g, '/').replace(/^\.\//, '');
+  const ctx = Math.max(0, Math.floor(contextLines));
+
+  const prevBlock = idx > 0 ? twoWayBlocks[idx - 1] : null;
+  const nextBlock = idx < twoWayBlocks.length - 1 ? twoWayBlocks[idx + 1] : null;
+
+  const beforeLines =
+    prevBlock && prevBlock.type === 'equal' && ctx > 0
+      ? prevBlock.leftLines.slice(-ctx)
+      : [];
+  const afterLines =
+    nextBlock && nextBlock.type === 'equal' && ctx > 0
+      ? nextBlock.leftLines.slice(0, ctx)
+      : [];
+
+  const leftChanged = Array.isArray(target.leftLines) ? target.leftLines : [];
+  const rightChanged = Array.isArray(target.rightLines) ? target.rightLines : [];
+
+  const oldCount = beforeLines.length + leftChanged.length + afterLines.length;
+  const newCount = beforeLines.length + rightChanged.length + afterLines.length;
+
+  const oldStartBase =
+    beforeLines.length > 0
+      ? beforeLines[0].number
+      : leftChanged.length > 0
+        ? leftChanged[0].number
+        : afterLines.length > 0
+          ? afterLines[0].number
+          : Math.max(0, (target.leftStart || 1) - 1);
+  const newStartBase =
+    beforeLines.length > 0
+      ? prevBlock.rightLines[prevBlock.rightLines.length - beforeLines.length].number
+      : rightChanged.length > 0
+        ? rightChanged[0].number
+        : afterLines.length > 0
+          ? (nextBlock.rightLines[0]?.number || 1)
+          : Math.max(0, (target.rightStart || 1) - 1);
+
+  const oldStart = oldCount === 0 ? Math.max(0, (target.leftStart || 1) - 1) : oldStartBase;
+  const newStart = newCount === 0 ? Math.max(0, (target.rightStart || 1) - 1) : newStartBase;
+
+  const hunkLines = [];
+  for (const l of beforeLines) hunkLines.push(` ${l.rawText ?? l.text ?? ''}`);
+  for (const l of leftChanged) hunkLines.push(`-${l.rawText ?? l.text ?? ''}`);
+  for (const l of rightChanged) hunkLines.push(`+${l.rawText ?? l.text ?? ''}`);
+  for (const l of afterLines) hunkLines.push(` ${l.rawText ?? l.text ?? ''}`);
+
+  return [
+    `--- a/${cleanPath}`,
+    `+++ b/${cleanPath}`,
+    `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`,
+    ...hunkLines,
+    '',
+  ].join('\n');
+}

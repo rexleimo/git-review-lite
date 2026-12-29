@@ -28,6 +28,7 @@ import {
   assembleThreeWayResult,
   blockStatesEqual,
   buildDisplayBlocks,
+  buildSingleBlockUnifiedPatch,
   computeDiffBlocks,
   computeDiffStats,
   computeIntralineDiff,
@@ -36,6 +37,7 @@ import {
   findDiffMatches,
   normalizeBlockState,
 } from '../lib/diff-engine.js';
+import { gitClient } from '../lib/git-client.js';
 import { detectLanguage, tokenizeSyntaxLine } from '../lib/syntax-highlight.js';
 
 const BRIDGE_WIDTH_2WAY = 28;
@@ -563,6 +565,13 @@ export default function IdeaDiffViewer({
   canApplyToFile = false,
   applyingFile = false,
   onApplyToFile,
+  blameScopeRef = '',
+  onJumpToCommit,
+  canStageHunk = false,
+  canUnstageHunk = false,
+  hunkBusy = false,
+  onStageHunk,
+  onUnstageHunk,
 }) {
   // Sticky IDEA viewer preferences — 3-column IDEA viewer is DEFAULT
   const [viewMode, setViewMode] = useState('three-way');
@@ -572,6 +581,11 @@ export default function IdeaDiffViewer({
   const [showIntraline, setShowIntraline] = useState(true);
   const [wrapLines, setWrapLines] = useState(false);
   const [showWhitespace, setShowWhitespace] = useState(false);
+
+  // Git Blame inline annotations (Winc-inspired)
+  const [showBlame, setShowBlame] = useState(false);
+  const [blameData, setBlameData] = useState(null);
+  const [blameLoading, setBlameLoading] = useState(false);
 
   // Per-file UI state
   const [expandedIds, setExpandedIds] = useState(() => new Set());
@@ -646,7 +660,54 @@ export default function IdeaDiffViewer({
     setActiveChangeIdx(0);
     setActiveMatchIdx(0);
     setHoveredAction(null);
+    setBlameData(null);
   }, [diffKey]);
+
+  useEffect(() => {
+    if (!showBlame || !diff?.path || diff.binary) return undefined;
+    let cancelled = false;
+    setBlameLoading(true);
+    gitClient
+      .fileBlame(diff.path, blameScopeRef || undefined)
+      .then((res) => {
+        if (!cancelled) setBlameData(res);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBlameData({
+            supported: false,
+            path: diff.path,
+            lines: [],
+            reason: '获取 Git Blame 失败',
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setBlameLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showBlame, diff?.path, diff?.binary, blameScopeRef]);
+
+  const blameByLine = useMemo(() => {
+    const map = new Map();
+    if (!showBlame || !blameData?.supported || !Array.isArray(blameData.lines)) return map;
+    for (const entry of blameData.lines) {
+      map.set(entry.line, entry);
+    }
+    return map;
+  }, [showBlame, blameData]);
+
+  const formatBlameDate = (unixSec) => {
+    const n = Number(unixSec);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const diffSec = Math.max(0, Math.floor(Date.now() / 1000 - n));
+    if (diffSec < 3600) return `${Math.max(1, Math.floor(diffSec / 60))}m`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
+    if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)}d`;
+    return new Date(n * 1000).toISOString().slice(0, 10);
+  };
 
   useEffect(() => {
     const loaded = loadStoredStates(storageKey);
@@ -1840,6 +1901,52 @@ export default function IdeaDiffViewer({
       </div>
     );
 
+    const blameEntry = showBlame && side === 'right' ? blameByLine.get(line.number) : null;
+    const prevBlameEntry = showBlame && side === 'right' ? blameByLine.get(line.number - 1) : null;
+    const isBlameRunStart = Boolean(
+      blameEntry && (!prevBlameEntry || prevBlameEntry.hash !== blameEntry.hash)
+    );
+    const blameNode =
+      showBlame && side === 'right' ? (
+        blameEntry && isBlameRunStart ? (
+          <Popover.Root>
+            <Popover.Trigger
+              render={
+                <button
+                  type="button"
+                  className="diff-blame-chip"
+                  title={`${blameEntry.shortHash} · ${blameEntry.author}: ${blameEntry.summary}`}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {blameEntry.author} {formatBlameDate(blameEntry.authorTime)}
+                </button>
+              }
+            />
+            <Popover.Content side="bottom" align="start" sideOffset={4}>
+              <div className="diff-blame-popover">
+                <div className="diff-blame-summary">{blameEntry.summary || '(无提交说明)'}</div>
+                <div className="diff-blame-meta">
+                  <span>{blameEntry.shortHash}</span>
+                  <span>{blameEntry.author}</span>
+                  <span>{formatBlameDate(blameEntry.authorTime) || '本地改动'}</span>
+                </div>
+                {!blameEntry.uncommitted && onJumpToCommit ? (
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    onClick={() => onJumpToCommit(blameEntry.hash, diff?.path)}
+                  >
+                    查看此提交 Diff
+                  </Button>
+                ) : null}
+              </div>
+            </Popover.Content>
+          </Popover.Root>
+        ) : (
+          <span className="diff-blame-chip is-empty" aria-hidden="true" />
+        )
+      ) : null;
+
     const showGutter = showLineNumbers || controls != null;
 
     if (side === 'left') {
@@ -1876,6 +1983,7 @@ export default function IdeaDiffViewer({
             {controls}
           </div>
         )}
+        {blameNode}
         {codeNode}
       </div>
     );
@@ -2610,6 +2718,59 @@ export default function IdeaDiffViewer({
           </div>
 
           <div className="diff-toolbar-group">
+            <Button
+              variant="secondary"
+              size="sm"
+              aria-pressed={showBlame}
+              disabled={!diff || diff.binary || blameLoading}
+              onClick={() => setShowBlame((v) => !v)}
+              title="显示行级 Git Blame 提交归属，点击查看提交并跳转"
+            >
+              {blameLoading ? 'Blame…' : 'Blame'}
+            </Button>
+
+            {canStageHunk && onStageHunk && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="diff-hunk-btn"
+                disabled={!diff || diff.binary || !activeChangeBlock || hunkBusy}
+                onClick={() => {
+                  const patch = buildSingleBlockUnifiedPatch(
+                    diff.path,
+                    rawTwoWayBlocks,
+                    activeChangeBlock.id
+                  );
+                  if (patch) onStageHunk(patch);
+                  else showNotice('当前选块无法生成独立 Patch');
+                }}
+                title="仅暂存当前高亮的单个变更块 (Hunk Staging)"
+              >
+                + 暂存此块
+              </Button>
+            )}
+
+            {canUnstageHunk && onUnstageHunk && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="diff-hunk-btn"
+                disabled={!diff || diff.binary || !activeChangeBlock || hunkBusy}
+                onClick={() => {
+                  const patch = buildSingleBlockUnifiedPatch(
+                    diff.path,
+                    rawTwoWayBlocks,
+                    activeChangeBlock.id
+                  );
+                  if (patch) onUnstageHunk(patch);
+                  else showNotice('当前选块无法生成独立 Patch');
+                }}
+                title="仅取消暂存当前高亮的单个变更块"
+              >
+                − 撤回此块
+              </Button>
+            )}
+
             <Button
               variant="secondary"
               size="sm"
