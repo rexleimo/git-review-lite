@@ -392,11 +392,13 @@ function mergeModel(filePath) {
   const sections = conflict ? buildConflictMergeSections(left, right, current) : buildMergeSections(left, right);
   const endsWithNewline = current.endsWith('\n') || left.endsWith('\n') || right.endsWith('\n');
   const result = flattenSections(sections, endsWithNewline);
+  const leftMarker = current.match(/^<<<<<<<\s*(.+)$/m)?.[1]?.trim();
+  const rightMarker = current.match(/^>>>>>>>\s*(.+)$/m)?.[1]?.trim();
   return {
     path: filePath,
     conflict,
-    leftLabel: conflict ? '本地更改' : '基准版本',
-    rightLabel: conflict ? '仓库更改' : '工作区版本',
+    leftLabel: conflict ? (leftMarker || 'HEAD') : '基准版本',
+    rightLabel: conflict ? (rightMarker || 'Incoming') : '工作区版本',
     left,
     right,
     result,
