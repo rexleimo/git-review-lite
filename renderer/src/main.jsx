@@ -1,445 +1,1633 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from 'wild-ui/components/surfaces';
 import { Button } from 'wild-ui/components/button';
-import { TextArea } from 'wild-ui/components/fields';
+import { AlertDialog } from 'wild-ui/components/dialog';
+import { Alert, Empty } from 'wild-ui/components/feedback';
+import { Input } from 'wild-ui/components/input';
 import { LocaleProvider } from 'wild-ui/components/locale';
+import { Popover } from 'wild-ui/components/popover';
+import { Badge, Card } from 'wild-ui/components/surfaces';
 import { Theme } from 'wild-ui/components/theme';
 import 'wild-ui/styles.css';
 import './style.css';
+import { FileTreePanel } from './components/FileTreePanel.jsx';
+import IdeaDiffViewer from './components/IdeaDiffViewer.jsx';
+import MediaFileViewer from './components/MediaFileViewer.jsx';
+import { ReviewNotesDrawer } from './components/ReviewNotesDrawer.jsx';
+import { canChooseRepository, gitClient } from './lib/git-client.js';
 
-const service = window.gitReview;
-const initialStatus = '打开一个 Git 仓库开始审查';
-const themeStorageKey = 'git-review-lite:theme';
+const THEME_STORAGE_KEY = 'git-review-lite:theme';
+const SIDEBAR_STORAGE_KEY = 'git-review-lite:sidebar-open';
 
-function safeGet(key) { try { return window.localStorage.getItem(key); } catch { return null; } }
-function safeSet(key, value) { try { window.localStorage.setItem(key, value); } catch {} }
-function safeRemove(key) { try { window.localStorage.removeItem(key); } catch {} }
-function repoKey(repo) { return repo?.path || 'repo'; }
-function reviewKey(repo, filePath) { return 'git-review-lite:' + repoKey(repo) + ':reviewed:' + filePath; }
-function noteKey(repo, filePath) { return 'git-review-lite:' + repoKey(repo) + ':note:' + filePath; }
-function statusLabel(status) { return status === '??' ? 'A' : status?.trim().slice(-1) || 'M'; }
-function statusClass(status) { return statusLabel(status).toLowerCase(); }
-function showError(error) { return error?.message || String(error); }
+const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.ogv', '.mkv', '.avi']);
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.jfif', '.gif', '.webp', '.bmp', '.ico', '.avif', '.tif', '.tiff']);
+const SVG_EXTS = new Set(['.svg']);
+const AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.flac', '.aac', '.opus', '.wma']);
+const FONT_EXTS = new Set(['.ttf', '.otf', '.woff', '.woff2']);
+const MARKDOWN_EXTS = new Set(['.md', '.mdx', '.markdown']);
+const MERMAID_EXTS = new Set(['.mmd', '.mermaid']);
+const LOG_EXTS = new Set(['.log']);
+const TABLE_EXTS = new Set(['.csv', '.tsv']);
+const HTML_EXTS = new Set(['.html', '.htm', '.xhtml']);
+const CODE_EXTS = new Set([
+  '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.json', '.jsonc',
+  '.css', '.scss', '.sass', '.less', '.xml', '.plist',
+  '.py', '.pyw', '.go', '.rs', '.java', '.kt', '.kts', '.swift', '.m', '.mm',
+  '.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.cs',
+  '.php', '.rb', '.lua', '.dart', '.ex', '.exs', '.erl', '.hs', '.scala', '.r',
+  '.sql', '.graphql', '.gql', '.proto', '.vue', '.svelte', '.astro',
+  '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf', '.properties',
+  '.sh', '.bash', '.zsh', '.fish', '.ps1', '.bat', '.cmd',
+  '.tf', '.hcl', '.cmake', '.gradle', '.nix', '.zig', '.sol', '.diff', '.patch',
+]);
+const TEXT_EXTS = new Set([
+  '.txt', '.rst', '.adoc', '.env', '.gitignore', '.gitattributes',
+  '.npmrc', '.nvmrc', '.editorconfig', '.dockerignore', '.lock',
+]);
+const CODE_BASENAMES = new Set(['Makefile', 'Dockerfile', 'Jenkinsfile', 'Procfile', 'Vagrantfile', 'Gemfile', 'Rakefile', 'Taskfile']);
+const TEXT_BASENAMES = new Set(['LICENSE', 'README', 'AUTHORS', 'NOTICE', 'CHANGELOG']);
+const DIRECT_MEDIA_KINDS = new Set(['video', 'image', 'audio', 'pdf', 'font']);
+const PREVIEWABLE_DIFF_KINDS = new Set(['markdown', 'table', 'svg', 'html', 'mermaid', 'log']);
 
-function buildFileTree(changes) {
-  const root = { type: 'folder', name: '', path: '', children: [] };
-  for (const change of changes) {
-    const parts = change.path.split('/').filter(Boolean);
-    let parent = root;
-    parts.forEach((part, index) => {
-      const isFile = index === parts.length - 1;
-      let child = parent.children.find(item => item.name === part && item.type === (isFile ? 'file' : 'folder'));
-      if (!child) {
-        child = isFile
-          ? { type: 'file', name: part, path: change.path, change }
-          : { type: 'folder', name: part, path: parent.path ? parent.path + '/' + part : part, children: [] };
-        parent.children.push(child);
-      }
-      parent = child;
-    });
+function safeGet(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  const sortNodes = nodes => nodes.sort((a, b) => {
-    if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
-    return a.name.localeCompare(b.name, 'zh-CN', { numeric: true });
-  });
-  const sortTree = node => {
-    if (node.type === 'folder') {
-      sortNodes(node.children);
-      node.children.forEach(sortTree);
+}
+
+function safeSet(key, value) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function safeRemove(key) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function repoStorageId(repo) {
+  return repo?.path || 'default-repo';
+}
+
+function reviewStorageKey(repo, filePath) {
+  return `git-review-lite:${repoStorageId(repo)}:reviewed:${filePath}`;
+}
+
+function noteStorageKey(repo, filePath) {
+  return `git-review-lite:${repoStorageId(repo)}:note:${filePath}`;
+}
+
+function formatError(error) {
+  return error?.message || String(error);
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+function inferKindFromPath(filePath, repoFileEntry, changeEntry) {
+  if (repoFileEntry?.kind) return repoFileEntry.kind;
+  const normalized = String(filePath || '').replace(/\\/g, '/');
+  const slashIdx = normalized.lastIndexOf('/');
+  const baseName = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
+  const dotIdx = baseName.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? baseName.slice(dotIdx).toLowerCase() : '';
+
+  if (VIDEO_EXTS.has(ext)) return 'video';
+  if (SVG_EXTS.has(ext)) return 'svg';
+  if (IMAGE_EXTS.has(ext)) return 'image';
+  if (AUDIO_EXTS.has(ext)) return 'audio';
+  if (FONT_EXTS.has(ext)) return 'font';
+  if (ext === '.pdf') return 'pdf';
+  if (MARKDOWN_EXTS.has(ext)) return 'markdown';
+  if (MERMAID_EXTS.has(ext)) return 'mermaid';
+  if (LOG_EXTS.has(ext)) return 'log';
+  if (TABLE_EXTS.has(ext)) return 'table';
+  if (HTML_EXTS.has(ext)) return 'html';
+  if (CODE_EXTS.has(ext) || CODE_BASENAMES.has(baseName)) return 'code';
+  if (TEXT_EXTS.has(ext) || TEXT_BASENAMES.has(baseName)) return 'text';
+  if (changeEntry?.binary) return 'binary';
+  return 'text';
+}
+
+function resolveRepoRelativePath(baseFilePath, target) {
+  const raw = String(target || '').trim();
+  if (!raw) return '';
+  if (/^(javascript|vbscript|data):/i.test(raw)) return '';
+  if (/^(https?:|blob:)/i.test(raw)) return raw;
+
+  const stripped = raw.split('#')[0].split('?')[0].replace(/\\/g, '/');
+  if (!stripped) return '';
+
+  const baseNorm = String(baseFilePath || '').replace(/\\/g, '/');
+  const baseSlash = baseNorm.lastIndexOf('/');
+  const baseDir = baseSlash >= 0 ? baseNorm.slice(0, baseSlash) : '';
+
+  const combined = stripped.startsWith('/')
+    ? stripped.slice(1)
+    : baseDir
+      ? `${baseDir}/${stripped}`
+      : stripped;
+
+  const parts = combined.split('/');
+  const resolved = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (resolved.length === 0) return '';
+      resolved.pop();
+    } else {
+      resolved.push(part);
     }
-  };
-  sortTree(root);
-  return root.children;
-}
-
-function cloneSections(sections) {
-  return (sections || []).map(section => ({
-    ...section,
-    left: (section.left || []).map(line => ({ ...line })),
-    right: (section.right || []).map(line => ({ ...line })),
-    result: (section.result || []).map(line => ({ ...line })),
-  }));
-}
-
-function flattenSections(sections, endsWithNewline) {
-  const lines = [];
-  for (const section of sections || []) {
-    for (const line of section.result || []) lines.push(typeof line === 'string' ? line : line.text);
   }
-  return lines.join('\n') + (endsWithNewline && lines.length ? '\n' : '');
+  if (!resolved.length) return '';
+  return gitClient.rawFileUrl(resolved.join('/'));
 }
 
-function lineObjects(value) {
-  if (!value) return [];
-  return value.split('\n').map(text => ({ text, number: '' }));
+function getScopeLabel(scope, commits) {
+  if (scope.mode === 'staged') return '已暂存 (Staged)';
+  if (scope.mode === 'unstaged') return '未暂存 (Unstaged)';
+  if (scope.mode === 'commit') {
+    const found = commits.find(item => item.hash === scope.commit);
+    if (found) return `提交 ${found.shortHash}`;
+    return scope.commit ? `提交 ${scope.commit.slice(0, 7)}` : '提交 (Commit)';
+  }
+  return '工作区 (Working)';
 }
 
-function sectionText(section, key) {
-  return (section?.[key] || []).map(line => line.text).join('\n');
+function isEditableElement(target) {
+  if (!(target instanceof Element)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.closest('[contenteditable="true"], [contenteditable=""]')) return true;
+  return false;
 }
 
-function isConflictResolved(section) {
-  if (section?.type !== 'conflict') return false;
-  return section.resolved === true;
+function dedupeChanges(staged = [], unstaged = []) {
+  const map = new Map();
+  for (const item of staged) {
+    if (item?.path) map.set(item.path, item);
+  }
+  for (const item of unstaged) {
+    if (item?.path && !map.has(item.path)) map.set(item.path, item);
+  }
+  return Array.from(map.values());
 }
 
-function applySide(sections, side) {
-  return sections.map(section => {
-    if (section.type !== 'change' && section.type !== 'conflict') return section;
-    const source = side === 'left' ? section.left : section.right;
-    return { ...section, result: source.map(line => ({ text: line.text, number: '' })), resolved: section.type === 'conflict' ? true : section.resolved };
-  });
+function collectNotedPaths(repo, changes, repoFiles) {
+  const noted = new Set();
+  if (!repo) return noted;
+  const seen = new Set();
+  for (const item of changes) seen.add(item.path);
+  for (const item of repoFiles || []) seen.add(item.path);
+  for (const filePath of seen) {
+    const val = safeGet(noteStorageKey(repo, filePath));
+    if (val && val.trim().length > 0) noted.add(filePath);
+  }
+  return noted;
 }
 
-function buildResultLineStarts(sections) {
-  let cursor = 1;
-  return sections.map(section => {
-    const start = cursor;
-    cursor += section.result?.length || 0;
-    return start;
-  });
+function collectReviewedPaths(repo, changes, repoFiles) {
+  const set = new Set();
+  if (!repo) return set;
+  const seen = new Set();
+  for (const item of changes) seen.add(item.path);
+  for (const item of repoFiles || []) seen.add(item.path);
+  for (const filePath of seen) {
+    if (safeGet(reviewStorageKey(repo, filePath))) set.add(filePath);
+  }
+  return set;
+}
+
+class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="fatal-error">
+          <Card className="fatal-error-card">
+            <Empty
+              variant="error"
+              title="界面渲染异常"
+              description={formatError(this.state.error)}
+              actions={
+                <Button variant="primary" onClick={() => window.location.reload()}>
+                  重新加载
+                </Button>
+              }
+            />
+          </Card>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 function App() {
+  const [theme, setTheme] = useState(() => {
+    const saved = safeGet(THEME_STORAGE_KEY);
+    return saved === 'dark' ? 'dark' : 'light';
+  });
+  const [sidebarOpen, setSidebarOpen] = useState(() => safeGet(SIDEBAR_STORAGE_KEY) !== '0');
+  const [sidebarTab, setSidebarTab] = useState('changes');
+  const [viewerOverride, setViewerOverride] = useState(null);
+  const [notesOpen, setNotesOpen] = useState(false);
+
   const [repo, setRepo] = useState(null);
-  const [changes, setChanges] = useState([]);
+  const [commits, setCommits] = useState([]);
+  const [branchesData, setBranchesData] = useState({ current: '', locals: [] });
+  const [workingGroups, setWorkingGroups] = useState({ staged: [], unstaged: [] });
+  const [repoFiles, setRepoFiles] = useState([]);
+
+  const [scope, setScope] = useState({ mode: 'working', commit: '' });
+  const [selectedCommitHash, setSelectedCommitHash] = useState('');
+  const [selectedCommitFiles, setSelectedCommitFiles] = useState([]);
+  const [selectedCommitLoading, setSelectedCommitLoading] = useState(false);
+
   const [selectedPath, setSelectedPath] = useState('');
-  const [mergeModel, setMergeModel] = useState(null);
-  const [sections, setSections] = useState([]);
+  const [diff, setDiff] = useState(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState('');
+
+  const [activeFile, setActiveFile] = useState(null);
+  const [activeFileLoading, setActiveFileLoading] = useState(false);
+  const [activeFileError, setActiveFileError] = useState('');
+
+  const [repoLoading, setRepoLoading] = useState(false);
+  const [gitBusy, setGitBusy] = useState(false);
+  const [applyingFile, setApplyingFile] = useState(false);
+  const [repoError, setRepoError] = useState('');
+  const [gitNotice, setGitNotice] = useState(null);
+  const [statusMessage, setStatusMessage] = useState('正在连接本地 Git 仓库…');
+
+  // Branch popover state
+  const [branchPopoverOpen, setBranchPopoverOpen] = useState(false);
+  const [newBranchName, setNewBranchName] = useState('');
+  const [branchStartCommit, setBranchStartCommit] = useState(null);
+
+  // Confirm AlertDialog state
+  const [confirmDialog, setConfirmDialog] = useState(null);
+
+  const [reviewed, setReviewed] = useState(() => new Set());
+  const [notedPaths, setNotedPaths] = useState(() => new Set());
   const [note, setNote] = useState('');
-  const [reviewed, setReviewed] = useState(new Set());
-  const [loading, setLoading] = useState(false);
-  const [status, setStatus] = useState(initialStatus);
-  const [error, setError] = useState('');
-  const [theme, setTheme] = useState(() => safeGet(themeStorageKey) || 'light');
-  const [saving, setSaving] = useState(false);
-  const [mergeNotice, setMergeNotice] = useState('');
+
+  const diffRequestIdRef = useRef(0);
+  const fileRequestIdRef = useRef(0);
+  const commitFilesRequestIdRef = useRef(0);
+  const noticeTimerRef = useRef(null);
+
+  const showNotice = useCallback((tone, message) => {
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    setGitNotice({ tone, message });
+    if (tone === 'success' || tone === 'info') {
+      noticeTimerRef.current = setTimeout(() => {
+        setGitNotice(prev => (prev?.message === message ? null : prev));
+      }, 4500);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    safeSet(themeStorageKey, theme);
+    document.documentElement.style.backgroundColor = theme === 'dark' ? '#111111' : '#FFFFFF';
+    document.body.style.backgroundColor = theme === 'dark' ? '#111111' : '#FFFFFF';
+    safeSet(THEME_STORAGE_KEY, theme);
   }, [theme]);
 
-  const selectFile = useCallback(async (filePath, availableChanges = changes, activeRepo = repo) => {
-    if (!filePath) return;
-    setSelectedPath(filePath);
-    setMergeModel(null);
-    setSections([]);
-    setError('');
-    setNote(safeGet(noteKey(activeRepo, filePath)) || '');
-    setStatus('正在读取 ' + filePath);
-    try {
-      const model = await service.mergeModel(filePath);
-      setMergeModel(model);
-      setSections(cloneSections(model?.sections));
-      const change = availableChanges.find(item => item.path === filePath);
-      setStatus(filePath + ' · ' + (change?.added || 0) + ' 新增，' + (change?.deleted || 0) + ' 删除');
-    } catch (cause) {
-      setError(showError(cause));
-      setStatus('读取失败');
-    }
-  }, [changes, repo]);
-
-  const refresh = useCallback(async (activeRepo = repo, preferredPath = selectedPath) => {
-    if (!activeRepo) return;
-    setLoading(true);
-    setError('');
-    try {
-      const current = await service.repository();
-      const items = await service.changes();
-      setRepo(current);
-      setChanges(items || []);
-      setReviewed(new Set((items || []).filter(item => safeGet(reviewKey(current, item.path))).map(item => item.path)));
-      const nextPath = items?.some(item => item.path === preferredPath) ? preferredPath : items?.[0]?.path || '';
-      if (nextPath) await selectFile(nextPath, items, current);
-      else {
-        setSelectedPath('');
-        setMergeModel(null);
-        setSections([]);
-        setNote('');
-        setStatus('工作区没有待审查的改动');
-      }
-    } catch (cause) {
-      setError(showError(cause));
-      setStatus('读取失败');
-    } finally {
-      setLoading(false);
-    }
-  }, [repo, selectedPath, selectFile]);
-
-  const chooseRepository = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const chosen = await service.chooseRepository();
-      if (chosen?.path) {
-        setRepo(chosen);
-        await refresh(chosen, '');
-      } else setStatus('没有选择仓库');
-    } catch (cause) {
-      setError(showError(cause));
-      setStatus('打开失败');
-    } finally {
-      setLoading(false);
-    }
-  }, [refresh]);
-
   useEffect(() => {
-    service.repository().then(current => {
-      if (current?.path) {
-        setRepo(current);
-        refresh(current, '');
+    safeSet(SIDEBAR_STORAGE_KEY, sidebarOpen ? '1' : '0');
+  }, [sidebarOpen]);
+
+  const combinedWorkingChanges = useMemo(
+    () => dedupeChanges(workingGroups.staged, workingGroups.unstaged),
+    [workingGroups.staged, workingGroups.unstaged]
+  );
+
+  const activeChanges = useMemo(() => {
+    if (scope.mode === 'commit') return selectedCommitFiles;
+    if (scope.mode === 'staged') return workingGroups.staged;
+    if (scope.mode === 'unstaged') {
+      return workingGroups.unstaged.length > 0 ? workingGroups.unstaged : combinedWorkingChanges;
+    }
+    return combinedWorkingChanges;
+  }, [combinedWorkingChanges, scope.mode, selectedCommitFiles, workingGroups.staged, workingGroups.unstaged]);
+
+  const workingChangesByPath = useMemo(() => {
+    const map = new Map();
+    for (const item of combinedWorkingChanges) map.set(item.path, item);
+    return map;
+  }, [combinedWorkingChanges]);
+
+  const activeChangesByPath = useMemo(() => {
+    const map = new Map();
+    for (const item of activeChanges) map.set(item.path, item);
+    return map;
+  }, [activeChanges]);
+
+  const repoFilesByPath = useMemo(() => {
+    const map = new Map();
+    for (const item of repoFiles) map.set(item.path, item);
+    return map;
+  }, [repoFiles]);
+
+  const selectedChange = selectedPath
+    ? activeChangesByPath.get(selectedPath) || workingChangesByPath.get(selectedPath) || null
+    : null;
+  const selectedRepoFile = selectedPath ? repoFilesByPath.get(selectedPath) || null : null;
+  const selectedKind = useMemo(
+    () => (selectedPath ? inferKindFromPath(selectedPath, selectedRepoFile, selectedChange) : ''),
+    [selectedChange, selectedPath, selectedRepoFile]
+  );
+
+  const hasDiff = Boolean(selectedChange);
+  const isDirectMedia = DIRECT_MEDIA_KINDS.has(selectedKind);
+
+  const showMediaViewer = useMemo(() => {
+    if (!selectedPath) return false;
+    if (isDirectMedia) return true;
+    if (
+      selectedKind === 'markdown' ||
+      selectedKind === 'table' ||
+      selectedKind === 'svg' ||
+      selectedKind === 'html' ||
+      selectedKind === 'mermaid' ||
+      selectedKind === 'log' ||
+      selectedKind === 'code' ||
+      selectedKind === 'text'
+    ) {
+      if (sidebarTab === 'files' && viewerOverride !== 'diff') {
+        return true;
       }
-    }).catch(() => setStatus(initialStatus));
+      return !(hasDiff && viewerOverride !== 'preview');
+    }
+    if (selectedKind === 'binary') {
+      return viewerOverride !== 'diff' && (!hasDiff || sidebarTab === 'files' || Boolean(selectedChange?.binary));
+    }
+    return !hasDiff;
+  }, [hasDiff, isDirectMedia, selectedChange, selectedKind, selectedPath, sidebarTab, viewerOverride]);
+
+  const diffKey = `${scope.mode}:${scope.commit || ''}::${selectedPath}`;
+  const isWorkingDiffMode = scope.mode !== 'commit' && sidebarTab !== 'history';
+
+  const loadCommitFiles = useCallback(async hash => {
+    const requestId = ++commitFilesRequestIdRef.current;
+    if (!hash) {
+      setSelectedCommitFiles([]);
+      setSelectedCommitLoading(false);
+      return [];
+    }
+    setSelectedCommitLoading(true);
+    try {
+      const items = await gitClient.changes({ mode: 'commit', commit: hash });
+      if (commitFilesRequestIdRef.current !== requestId) return [];
+      const safeItems = Array.isArray(items) ? items : [];
+      setSelectedCommitFiles(safeItems);
+      return safeItems;
+    } catch (error) {
+      if (commitFilesRequestIdRef.current !== requestId) return [];
+      setSelectedCommitFiles([]);
+      showNotice('danger', `加载提交文件失败：${formatError(error)}`);
+      return [];
+    } finally {
+      if (commitFilesRequestIdRef.current === requestId) setSelectedCommitLoading(false);
+    }
+  }, [showNotice]);
+
+  const loadFileDiff = useCallback(async (filePath, activeScope) => {
+    const requestId = ++diffRequestIdRef.current;
+    if (!filePath) {
+      setDiff(null);
+      setDiffError('');
+      setDiffLoading(false);
+      return;
+    }
+
+    setDiffLoading(true);
+    setDiffError('');
+    try {
+      const result = await gitClient.fileDiff(filePath, activeScope);
+      if (diffRequestIdRef.current !== requestId) return;
+      setDiff({
+        ...result,
+        __scopeKey: `${activeScope.mode}:${activeScope.commit || ''}::${filePath}`,
+      });
+      const added = result?.stats?.added ?? 0;
+      const deleted = result?.stats?.deleted ?? 0;
+      setStatusMessage(
+        result?.binary
+          ? `${filePath} · 二进制文件`
+          : `${filePath} · +${added} / -${deleted}`
+      );
+    } catch (error) {
+      if (diffRequestIdRef.current !== requestId) return;
+      setDiff(null);
+      setDiffError(formatError(error));
+      setStatusMessage(`读取差异失败：${filePath}`);
+    } finally {
+      if (diffRequestIdRef.current === requestId) setDiffLoading(false);
+    }
   }, []);
 
-  const selectedChange = changes.find(item => item.path === selectedPath);
-  const fileTree = useMemo(() => buildFileTree(changes), [changes]);
-  const resultLineStarts = useMemo(() => buildResultLineStarts(sections), [sections]);
-  const repoName = repo?.path?.split('/').filter(Boolean).at(-1) || '未选择仓库';
-  const branch = repo?.branch || 'detached HEAD';
-  const canSave = Boolean(repo && selectedPath && selectedChange?.editable !== false && mergeModel && !saving);
-
-  function toggleReviewed() {
-    if (!repo || !selectedPath) return;
-    const key = reviewKey(repo, selectedPath);
-    const next = new Set(reviewed);
-    if (next.has(selectedPath)) {
-      next.delete(selectedPath);
-      safeRemove(key);
-    } else {
-      next.add(selectedPath);
-      safeSet(key, '1');
+  const loadRepoFile = useCallback(async filePath => {
+    const requestId = ++fileRequestIdRef.current;
+    if (!filePath) {
+      setActiveFile(null);
+      setActiveFileError('');
+      setActiveFileLoading(false);
+      return;
     }
-    setReviewed(next);
-  }
 
-  function updateNote(event) {
-    const value = event.target.value;
-    setNote(value);
-    if (repo && selectedPath) safeSet(noteKey(repo, selectedPath), value);
-  }
-
-  function updateSection(index, value) {
-    setSections(previous => previous.map((section, sectionIndex) => (
-      sectionIndex === index ? { ...section, result: lineObjects(value), resolved: section.type === 'conflict' ? value === sectionText(section, 'left') || value === sectionText(section, 'right') : section.resolved } : section
-    )));
-  }
-
-  function updateContextLine(sectionIndex, lineIndex, value) {
-    setSections(previous => previous.map((section, currentIndex) => {
-      if (currentIndex !== sectionIndex) return section;
-      return { ...section, result: section.result.map((line, currentLine) => currentLine === lineIndex ? { ...line, text: value } : line) };
-    }));
-  }
-
-  function chooseAll(side) {
-    setSections(previous => applySide(previous, side));
-  }
-
-  function chooseNonConflicting(side) {
-    setSections(previous => previous.map(section => {
-      if (section.type !== 'change') return section;
-      const leftText = (section.left || []).map(line => line.text).join('\n');
-      const rightText = (section.right || []).map(line => line.text).join('\n');
-      const resultText = (section.result || []).map(line => line.text).join('\n');
-      let source = side === 'left' ? section.left : section.right;
-      if (side === 'both') {
-        if (resultText === leftText && resultText !== rightText) source = section.right;
-        else if (resultText === rightText && resultText !== leftText) source = section.left;
-        else source = section.right;
-      }
-      return { ...section, result: source.map(line => ({ text: line.text, number: '' })) };
-    }));
-  }
-
-  function expandGap(index) {
-    setSections(previous => previous.map((section, sectionIndex) => {
-      if (sectionIndex !== index || section.type !== 'gap') return section;
-      const lines = (section.result || []).map(line => ({ text: line.text, number: line.number || '' }));
-      return { type: 'context', left: lines.map(line => ({ ...line })), right: lines.map(line => ({ ...line })), result: lines.map(line => ({ ...line })) };
-    }));
-    setMergeNotice('Expanded unchanged lines');
-    window.setTimeout(() => setMergeNotice(''), 1800);
-  }
-
-  function notifyMerge(message) {
-    setMergeNotice(message);
-    window.setTimeout(() => setMergeNotice(''), 1800);
-  }
-
-  async function saveMergedFile(closeAfterSave = false) {
-    if (!canSave) return;
-    setSaving(true);
-    setError('');
+    setActiveFileLoading(true);
+    setActiveFileError('');
     try {
-      const content = flattenSections(sections, mergeModel.endsWithNewline);
-      const updated = await service.saveMergeResult(selectedPath, content);
-      setMergeModel(updated);
-      setSections(cloneSections(updated.sections));
-      setStatus('已应用合并结果 ' + selectedPath);
-      if (!closeAfterSave) {
-        setMergeNotice('Saved merged result to ' + selectedPath);
-        window.setTimeout(() => setMergeNotice(''), 2200);
-      }
-      if (closeAfterSave) {
-        setSelectedPath('');
-        setMergeModel(null);
-        setSections([]);
-        setNote('');
-        setStatus('已保存并关闭当前文件');
-      }
-    } catch (cause) {
-      setError(showError(cause));
-      setStatus('保存失败');
+      const result = await gitClient.readFile(filePath);
+      if (fileRequestIdRef.current !== requestId) return;
+      setActiveFile(result);
+      const sizeStr = formatBytes(result?.size);
+      setStatusMessage(sizeStr ? `${filePath} · ${sizeStr}` : filePath);
+    } catch (error) {
+      if (fileRequestIdRef.current !== requestId) return;
+      setActiveFile(null);
+      setActiveFileError(formatError(error));
+      setStatusMessage(`读取文件失败：${filePath}`);
     } finally {
-      setSaving(false);
+      if (fileRequestIdRef.current === requestId) setActiveFileLoading(false);
     }
-  }
+  }, []);
 
-  return <LocaleProvider locale="zh-CN"><Theme scheme={theme} wildness="standard" density="compact" className="app-theme"><div className={'app-shell' + (mergeModel ? ' merge-mode' : '')}>
-    <header className="topbar">
-      <div className="brand-lockup"><span className="brand-mark">GR</span><div><strong>GitReviewLite</strong><span>本地 Git 变更审查</span></div></div>
-      <div className="repo-summary"><strong>{repoName}</strong><span>{branch} · {repo?.commit || '未提交'}</span></div>
-      <div className="top-actions"><Button size="sm" variant="secondary" className="theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={'切换到' + (theme === 'dark' ? '亮色' : '深色') + '主题'}>{theme === 'dark' ? '☀ 亮色' : '☾ 深色'}</Button><Button size="sm" variant="secondary" onClick={chooseRepository} loading={loading}>打开仓库</Button><Button size="sm" variant="primary" onClick={() => refresh()} disabled={!repo || loading}>刷新</Button></div>
-    </header>
-    <main className="workspace">
-      <Card className="file-panel" density="flush"><CardHeader className="panel-heading"><div><CardTitle as="h2">变更文件</CardTitle><CardDescription>{changes.length} 个文件 · 已审查 {reviewed.size}</CardDescription></div><Badge tone={changes.length ? 'warning' : 'neutral'}>{changes.length}</Badge></CardHeader><CardContent className="file-list">{changes.length === 0 ? <div className="empty-state">{repo ? '工作区干净' : '尚未选择仓库'}</div> : <FileTree nodes={fileTree} selectedPath={selectedPath} reviewed={reviewed} onSelect={selectFile} />}</CardContent></Card>
-      <section className="review-panel">
-        <Card className="diff-card" density="flush">
-          <CardHeader className="diff-heading"><div className="diff-title-wrap"><CardTitle as="h2">{selectedPath || '选择一个文件'}</CardTitle><CardDescription>{mergeModel ? mergeModel.stats.changes + ' 个变更块 · ' + mergeModel.stats.conflicts + ' 个冲突' : '三方合并编辑器'}</CardDescription></div><Button size="sm" variant={reviewed.has(selectedPath) ? 'secondary' : 'primary'} disabled={!selectedPath} onClick={toggleReviewed}>{reviewed.has(selectedPath) ? '已审查' : '标记为已审查'}</Button></CardHeader>
-          <CardContent className="diff-content">{error ? <div className="error-state">{error}</div> : mergeModel ? <MergeViewer model={mergeModel} sections={sections} resultLineStarts={resultLineStarts} onUpdateSection={updateSection} onUpdateContextLine={updateContextLine} onChooseAll={chooseAll} onChooseNonConflicting={chooseNonConflicting} onExpandGap={expandGap} onNotice={notifyMerge} notice={mergeNotice} onSave={saveMergedFile} canSave={canSave} saving={saving} /> : <div className="empty-state">选择文件后打开三方合并编辑器</div>}</CardContent>
-        </Card>
-        <Card className="note-card" density="flush"><CardHeader className="note-heading"><div><CardTitle as="h3">审查备注</CardTitle><CardDescription>备注仅保存在本机</CardDescription></div><Badge tone="info">LOCAL</Badge></CardHeader><CardContent><TextArea aria-label="审查备注" value={note} onChange={updateNote} disabled={!selectedPath} placeholder="记录一个需要回看的问题……" rows={3} /></CardContent></Card>
-      </section>
-    </main>
-    <footer className="statusbar"><span className="status-dot" />{status}<span className="status-spacer" />{repo?.path || '本地优先 · 无云端账号'}</footer>
-  </div></Theme></LocaleProvider>;
-}
-
-function MergeViewer({ model, sections, resultLineStarts, onUpdateSection, onUpdateContextLine, onChooseAll, onChooseNonConflicting, onExpandGap, onNotice, notice, onSave, canSave, saving }) {
-  const blockRefs = useRef([]);
-  const paneRefs = useRef([]);
-  const changeIndexes = useMemo(() => sections.map((section, index) => (section.type === 'change' || section.type === 'conflict' ? index : -1)).filter(index => index >= 0), [sections]);
-  const sectionHeights = useMemo(() => sections.map(section => section.type === 'gap' ? 25 : Math.max(section.left?.length || 0, section.right?.length || 0, section.result?.length || 0, 1) * 23), [sections]);
-  const totalHeight = sectionHeights.reduce((sum, height) => sum + height, 0) || 1;
-  const [activeChange, setActiveChange] = useState(changeIndexes[0] ?? -1);
-  const [detailsSide, setDetailsSide] = useState('');
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [showLineNumbers, setShowLineNumbers] = useState(true);
-  const [highlightChanges, setHighlightChanges] = useState(true);
-  const pendingConflicts = sections.filter(section => section.type === 'conflict' && !isConflictResolved(section)).length;
+  // Keep note synchronized whenever selectedPath or repo changes
   useEffect(() => {
-    if (!changeIndexes.includes(activeChange)) setActiveChange(changeIndexes[0] ?? -1);
-  }, [activeChange, changeIndexes]);
-  const moveChange = direction => {
-    if (!changeIndexes.length) return;
-    const currentPosition = Math.max(0, changeIndexes.indexOf(activeChange));
-    const nextPosition = (currentPosition + direction + changeIndexes.length) % changeIndexes.length;
-    const nextIndex = changeIndexes[nextPosition];
-    setActiveChange(nextIndex);
-    blockRefs.current[nextIndex]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  };
-  const syncScroll = sourceIndex => event => {
-    const top = event.currentTarget.scrollTop;
-    paneRefs.current.forEach((pane, index) => {
-      if (pane && index !== sourceIndex && Math.abs(pane.scrollTop - top) > 1) pane.scrollTop = top;
-    });
-  };
-  const renderPane = side => <div className="merge-pane-wrap">
-    <div className={'merge-pane ' + side} ref={element => { paneRefs.current[{ left: 0, result: 1, right: 2 }[side]] = element; }} onScroll={syncScroll({ left: 0, result: 1, right: 2 }[side])}>
-      <div className="merge-pane-content">
-        {sections.map((section, index) => <PaneSection key={section.type + '-' + index} section={section} index={index} side={side} resultStart={resultLineStarts[index]} sectionHeight={sectionHeights[index]} active={activeChange === index} resolved={isConflictResolved(section)} onActivate={() => setActiveChange(index)} onUpdate={onUpdateSection} onUpdateContextLine={onUpdateContextLine} onExpandGap={onExpandGap} onNotice={onNotice} sectionRef={(side === 'result' && (section.type === 'change' || section.type === 'conflict')) ? element => { blockRefs.current[index] = element; } : undefined} />)}
-      </div>
-    </div>
-    <div className="pane-overview" aria-label="变更总览">{sections.map((section, index) => (section.type === 'change' || section.type === 'conflict') ? <button key={index} type="button" className={section.type === 'conflict' ? 'overview-conflict' : 'overview-change'} aria-label={'跳转到第 ' + (resultLineStarts[index] || '') + ' 行变更'} onClick={() => { setActiveChange(index); blockRefs.current[index]?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }} style={{ top: (sectionHeights.slice(0, index).reduce((sum, height) => sum + height, 0) / totalHeight * 100) + '%', height: Math.max(2, sectionHeights[index] / totalHeight * 100) + '%' }} /> : null)}</div>
-  </div>;
-  function handleKeyDown(event) {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
-      event.preventDefault();
-      if (canSave && !saving) onSave(false);
+    if (!repo || !selectedPath) {
+      setNote('');
+      return;
     }
-  }
-  return <div className={'merge-viewer' + (showLineNumbers ? '' : ' hide-line-numbers') + (highlightChanges ? '' : ' hide-change-highlights')} tabIndex={-1} onKeyDown={handleKeyDown}>
-    <div className="merge-titlebar"><strong>Merge Revisions for</strong><span>{model.path}</span></div>
-    <div className="merge-toolbar">
-      <div className="merge-toolbar-left"><button type="button" className="toolbar-icon" aria-label="Previous change" disabled={!changeIndexes.length} onClick={() => { moveChange(-1); onNotice('Moved to previous change'); }}>↑</button><button type="button" className="toolbar-icon" aria-label="Next change" disabled={!changeIndexes.length} onClick={() => { moveChange(1); onNotice('Moved to next change'); }}>↓</button><span className="toolbar-divider" /><span>Apply non-conflicting changes:</span><button type="button" onClick={() => { onChooseNonConflicting('left'); onNotice('Applied non-conflicting changes from Left'); }}>» Left</button><button type="button" onClick={() => { onChooseNonConflicting('both'); onNotice('Applied all non-conflicting changes'); }}>»« All</button><button type="button" onClick={() => { onChooseNonConflicting('right'); onNotice('Applied non-conflicting changes from Right'); }}>« Right</button><button type="button" className="toolbar-icon" aria-label="Settings" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(value => !value)}>⚙</button></div>
-      <span className="merge-count">{model.stats.changes} changes, {pendingConflicts} {pendingConflicts === 1 ? 'conflict' : 'conflicts'}</span>
-    </div>
-    {settingsOpen ? <div className="merge-settings-popover"><label><input type="checkbox" checked={showLineNumbers} onChange={event => setShowLineNumbers(event.target.checked)} /> Show line numbers</label><label><input type="checkbox" checked={highlightChanges} onChange={event => setHighlightChanges(event.target.checked)} /> Highlight changes</label></div> : null}
-    <div className="merge-head">
-      <div><span className="lock-mark" aria-hidden="true" /><span>Changes from <strong>{model.leftLabel}</strong></span><button type="button" className="details-button" aria-expanded={detailsSide === 'left'} onClick={() => setDetailsSide(detailsSide === 'left' ? '' : 'left')}>Show Details</button></div>
-      <div><strong>Result</strong><span className="result-path">{model.path}</span></div>
-      <div><span className="lock-mark" aria-hidden="true" /><span>Changes from <strong>{model.rightLabel}</strong></span><button type="button" className="details-button" aria-expanded={detailsSide === 'right'} onClick={() => setDetailsSide(detailsSide === 'right' ? '' : 'right')}>Show Details</button></div>
-    </div>
-    {detailsSide ? <div className="merge-details-popover"><strong>{detailsSide === 'left' ? model.leftLabel : model.rightLabel}</strong><span>{detailsSide === 'left' ? 'Source revision' : 'Incoming revision'} · {(detailsSide === 'left' ? model.left : model.right).split('\n').length} lines</span><button type="button" onClick={() => setDetailsSide('')}>×</button></div> : null}
-    <div className="merge-panes">
-      {renderPane('left')}
-      {renderPane('result')}
-      {renderPane('right')}
-    </div>
-    <div className="merge-footer"><div className="merge-footer-left"><button type="button" className="footer-button" disabled={!canSave || saving} onClick={() => { onChooseAll('left'); onNotice('Accepted all Left changes'); }}>Accept Left</button><button type="button" className="footer-button" disabled={!canSave || saving} onClick={() => { onChooseAll('right'); onNotice('Accepted all Right changes'); }}>Accept Right</button><span className="merge-notice" aria-live="polite">{notice}</span></div><div className="merge-footer-right"><button type="button" className="footer-button" disabled={!canSave || saving} onClick={() => onSave(true)}>Save and Close</button><button type="button" className="footer-button primary" disabled={!canSave || saving} onClick={() => onSave(false)}>{saving ? 'Applying…' : 'Apply Changes'}</button></div></div>
-  </div>;
+    setNote(safeGet(noteStorageKey(repo, selectedPath)) || '');
+  }, [repo, selectedPath]);
+
+  // Reactively ensure the active viewer has fresh data for selectedPath
+  useEffect(() => {
+    if (!repo || !selectedPath) return;
+    if (showMediaViewer) {
+      if (activeFile?.path !== selectedPath || activeFileError) {
+        loadRepoFile(selectedPath);
+      }
+    } else if (hasDiff) {
+      if (diff?.__scopeKey !== diffKey) {
+        loadFileDiff(selectedPath, scope);
+      }
+    }
+  }, [
+    activeFile?.path,
+    activeFileError,
+    diff?.__scopeKey,
+    diffKey,
+    hasDiff,
+    loadFileDiff,
+    loadRepoFile,
+    repo,
+    scope,
+    selectedPath,
+    showMediaViewer,
+  ]);
+
+  const loadRepository = useCallback(
+    async ({
+      preferredTab = null,
+      preferredPath = '',
+      preferredScope = null,
+      preferredCommitHash = '',
+      autoSelectLatestIfClean = false,
+      forceInvalidateDiff = false,
+      preserveNonChangeSelection = false,
+    } = {}) => {
+      setRepoLoading(true);
+      setRepoError('');
+      try {
+        const currentRepo = await gitClient.repository();
+        if (!currentRepo?.path) {
+          setRepo(null);
+          setCommits([]);
+          setBranchesData({ current: '', locals: [] });
+          setWorkingGroups({ staged: [], unstaged: [] });
+          setRepoFiles([]);
+          setSelectedCommitHash('');
+          setSelectedCommitFiles([]);
+          setSelectedPath('');
+          setDiff(null);
+          setDiffError('');
+          setActiveFile(null);
+          setActiveFileError('');
+          setNote('');
+          setStatusMessage('尚未打开 Git 仓库');
+          return;
+        }
+
+        const [commitList, fileList, groupsData, branchesResult] = await Promise.all([
+          gitClient.commits(50).catch(() => []),
+          gitClient.repoFiles().catch(() => []),
+          gitClient.workingGroups().catch(() => ({ staged: [], unstaged: [] })),
+          gitClient.branches().catch(() => ({ current: currentRepo.branch || '', locals: [] })),
+        ]);
+
+        const safeCommits = Array.isArray(commitList) ? commitList : [];
+        const safeRepoFiles = Array.isArray(fileList) ? fileList : [];
+        const safeGroups = {
+          staged: Array.isArray(groupsData?.staged) ? groupsData.staged : [],
+          unstaged: Array.isArray(groupsData?.unstaged) ? groupsData.unstaged : [],
+        };
+        const safeBranches = {
+          current: branchesResult?.current || currentRepo.branch || '',
+          locals: Array.isArray(branchesResult?.locals) ? branchesResult.locals : [],
+        };
+        const combined = dedupeChanges(safeGroups.staged, safeGroups.unstaged);
+
+        setRepo(currentRepo);
+        setCommits(safeCommits);
+        setRepoFiles(safeRepoFiles);
+        setWorkingGroups(safeGroups);
+        setBranchesData(safeBranches);
+        setReviewed(collectReviewedPaths(currentRepo, combined, safeRepoFiles));
+        setNotedPaths(collectNotedPaths(currentRepo, combined, safeRepoFiles));
+
+        // Maintain or pick active commit for History tab
+        const targetCommitHash =
+          (preferredCommitHash && safeCommits.some(c => c.hash === preferredCommitHash)
+            ? preferredCommitHash
+            : '') ||
+          (selectedCommitHash && safeCommits.some(c => c.hash === selectedCommitHash)
+            ? selectedCommitHash
+            : safeCommits[0]?.hash || '');
+        setSelectedCommitHash(targetCommitHash);
+
+        let commitFiles = [];
+        if (targetCommitHash) {
+          commitFiles = await loadCommitFiles(targetCommitHash);
+        } else {
+          setSelectedCommitFiles([]);
+        }
+
+        const nextTab = preferredTab || sidebarTab;
+        if (preferredTab && preferredTab !== sidebarTab) {
+          setSidebarTab(preferredTab);
+        }
+
+        if (forceInvalidateDiff) {
+          setDiff(null);
+          setActiveFile(null);
+        }
+
+        // Determine sensible scope and selected file
+        if (preferredScope?.mode === 'commit' && preferredScope.commit) {
+          setScope(preferredScope);
+          const nextCommitFiles =
+            preferredScope.commit === targetCommitHash
+              ? commitFiles
+              : await loadCommitFiles(preferredScope.commit);
+          setSelectedCommitHash(preferredScope.commit);
+          const found = preferredPath && nextCommitFiles.some(i => i.path === preferredPath);
+          setSelectedPath(found ? preferredPath : nextCommitFiles[0]?.path || '');
+        } else if (nextTab === 'files' && preserveNonChangeSelection && preferredPath && safeRepoFiles.some(f => f.path === preferredPath)) {
+          setSelectedPath(preferredPath);
+        } else if (combined.length > 0) {
+          const keepPath =
+            preferredPath &&
+            (safeGroups.staged.some(i => i.path === preferredPath) ||
+              safeGroups.unstaged.some(i => i.path === preferredPath))
+              ? preferredPath
+              : '';
+          if (keepPath && preferredScope && preferredScope.mode !== 'commit') {
+            // Confirm file still belongs to preferred mode
+            const inStaged = safeGroups.staged.some(i => i.path === keepPath);
+            const unstagedItem = safeGroups.unstaged.find(i => i.path === keepPath);
+            if (preferredScope.mode === 'staged' && inStaged) {
+              setScope({ mode: 'staged', commit: '' });
+            } else if (unstagedItem) {
+              setScope({
+                mode: unstagedItem.untracked || unstagedItem.conflict ? 'working' : 'unstaged',
+                commit: '',
+              });
+            } else if (inStaged) {
+              setScope({ mode: 'staged', commit: '' });
+            } else {
+              setScope({ mode: 'working', commit: '' });
+            }
+            setSelectedPath(keepPath);
+          } else {
+            const firstStaged = safeGroups.staged[0];
+            const firstUnstaged = safeGroups.unstaged[0];
+            if (firstUnstaged) {
+              setScope({
+                mode: firstUnstaged.untracked || firstUnstaged.conflict ? 'working' : 'unstaged',
+                commit: '',
+              });
+              setSelectedPath(firstUnstaged.path);
+            } else if (firstStaged) {
+              setScope({ mode: 'staged', commit: '' });
+              setSelectedPath(firstStaged.path);
+            }
+          }
+          setStatusMessage(
+            `已加载 ${currentRepo.name || currentRepo.path} · 已暂存 ${safeGroups.staged.length} / 未暂存 ${safeGroups.unstaged.length}`
+          );
+        } else if (autoSelectLatestIfClean && safeCommits.length > 0 && commitFiles.length > 0) {
+          setScope({ mode: 'commit', commit: safeCommits[0].hash });
+          setSelectedPath(commitFiles[0].path);
+          setStatusMessage(
+            `工作区干净，已预览最近提交 ${safeCommits[0].shortHash}（${commitFiles.length} 个文件）`
+          );
+        } else if (nextTab === 'files' && safeRepoFiles.length > 0) {
+          setSelectedPath(
+            preferredPath && safeRepoFiles.some(f => f.path === preferredPath)
+              ? preferredPath
+              : safeRepoFiles[0].path
+          );
+        } else if (safeCommits.length > 0 && commitFiles.length > 0 && nextTab === 'history') {
+          setScope({ mode: 'commit', commit: targetCommitHash });
+          setSelectedPath(commitFiles[0].path);
+        } else {
+          setSelectedPath('');
+          setDiff(null);
+          setStatusMessage('工作区干净，无待提交变更');
+        }
+      } catch (error) {
+        setRepoError(formatError(error));
+        setStatusMessage('无法连接 Git 服务');
+      } finally {
+        setRepoLoading(false);
+      }
+    },
+    [loadCommitFiles, selectedCommitHash, sidebarTab]
+  );
+
+  useEffect(() => {
+    loadRepository({ autoSelectLatestIfClean: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleChooseRepository = useCallback(async () => {
+    if (!canChooseRepository) return;
+    setRepoLoading(true);
+    setRepoError('');
+    try {
+      const chosen = await gitClient.chooseRepository();
+      if (!chosen?.path) {
+        setStatusMessage('已取消选择仓库');
+        return;
+      }
+      setSidebarTab('changes');
+      setViewerOverride(null);
+      setNotesOpen(false);
+      setBranchPopoverOpen(false);
+      setBranchStartCommit(null);
+      await loadRepository({
+        preferredTab: 'changes',
+        autoSelectLatestIfClean: true,
+        forceInvalidateDiff: true,
+      });
+    } catch (error) {
+      setRepoError(formatError(error));
+      showNotice('danger', `打开仓库失败：${formatError(error)}`);
+    } finally {
+      setRepoLoading(false);
+    }
+  }, [loadRepository, showNotice]);
+
+  // Helper to run mutating Git action with busy state + clean notice + full refresh
+  const runGitAction = useCallback(
+    async (label, actionFn, { onSuccess, refreshOpts = {} } = {}) => {
+      setGitBusy(true);
+      setRepoError('');
+      try {
+        const result = await actionFn();
+        if (onSuccess) onSuccess(result);
+        await loadRepository({
+          forceInvalidateDiff: true,
+          preserveNonChangeSelection: sidebarTab === 'files',
+          preferredPath: selectedPath,
+          preferredScope: scope,
+          preferredCommitHash: selectedCommitHash,
+          ...refreshOpts,
+        });
+        return { ok: true, result };
+      } catch (error) {
+        const msg = `${label}失败：${formatError(error)}`;
+        showNotice('danger', msg);
+        setStatusMessage(msg);
+        return { ok: false, error };
+      } finally {
+        setGitBusy(false);
+      }
+    },
+    [loadRepository, scope, selectedCommitHash, selectedPath, showNotice, sidebarTab]
+  );
+
+  const handleRefresh = useCallback(async () => {
+    if (!repo) {
+      loadRepository({ autoSelectLatestIfClean: true });
+      return;
+    }
+    if (repo.hasRemote) {
+      setGitBusy(true);
+      try {
+        await gitClient.fetchRemote();
+        showNotice('info', '已拉取远端最新引用并刷新工作区');
+      } catch (error) {
+        showNotice('danger', `远端刷新失败：${formatError(error)}`);
+      } finally {
+        setGitBusy(false);
+      }
+    }
+    await loadRepository({
+      preferredPath: selectedPath,
+      preferredScope: scope,
+      preferredCommitHash: selectedCommitHash,
+      forceInvalidateDiff: true,
+      preserveNonChangeSelection: sidebarTab === 'files',
+    });
+  }, [loadRepository, repo, scope, selectedCommitHash, selectedPath, showNotice, sidebarTab]);
+
+  const handlePull = useCallback(async () => {
+    if (!repo) return;
+    await runGitAction('拉取', () => gitClient.pullRemote(), {
+      onSuccess: res => {
+        showNotice('success', res?.output?.trim() ? `拉取成功：${res.output.trim().slice(0, 80)}` : '拉取成功');
+      },
+    });
+  }, [repo, runGitAction, showNotice]);
+
+  const handlePush = useCallback(async () => {
+    if (!repo) return;
+    await runGitAction('推送', () => gitClient.pushRemote(), {
+      onSuccess: res => {
+        showNotice('success', res?.output?.trim() ? `推送成功：${res.output.trim().slice(0, 80)}` : '推送成功');
+      },
+    });
+  }, [repo, runGitAction, showNotice]);
+
+  const handleCheckoutBranch = useCallback(
+    async name => {
+      if (!name || name === branchesData.current) {
+        setBranchPopoverOpen(false);
+        return;
+      }
+      const { ok } = await runGitAction(`切换分支 ${name}`, () => gitClient.checkoutBranch(name), {
+        onSuccess: () => {
+          showNotice('success', `已切换到分支 ${name}`);
+          setBranchPopoverOpen(false);
+          setBranchStartCommit(null);
+        },
+        refreshOpts: { preferredPath: '', preferredScope: null, autoSelectLatestIfClean: true },
+      });
+      if (!ok) setBranchPopoverOpen(false);
+    },
+    [branchesData.current, runGitAction, showNotice]
+  );
+
+  const handleCreateBranchSubmit = useCallback(
+    async event => {
+      event?.preventDefault?.();
+      const trimmed = newBranchName.trim();
+      if (!trimmed) return;
+      const startPoint = branchStartCommit?.hash || undefined;
+      const { ok } = await runGitAction(
+        `创建分支 ${trimmed}`,
+        () => gitClient.createBranch(trimmed, startPoint),
+        {
+          onSuccess: () => {
+            showNotice(
+              'success',
+              startPoint
+                ? `已基于 ${branchStartCommit.shortHash} 创建并切换到分支 ${trimmed}`
+                : `已创建并切换到分支 ${trimmed}`
+            );
+            setNewBranchName('');
+            setBranchStartCommit(null);
+            setBranchPopoverOpen(false);
+          },
+          refreshOpts: { preferredPath: '', preferredScope: null, autoSelectLatestIfClean: true },
+        }
+      );
+      return ok;
+    },
+    [branchStartCommit, newBranchName, runGitAction, showNotice]
+  );
+
+  const handleStageFile = useCallback(
+    async filePath => {
+      await runGitAction('暂存', () => gitClient.stageFiles([filePath]), {
+        onSuccess: () => setStatusMessage(`已暂存 ${filePath}`),
+        refreshOpts: { preferredPath: filePath, preferredScope: { mode: 'staged', commit: '' } },
+      });
+    },
+    [runGitAction]
+  );
+
+  const handleStageFiles = useCallback(
+    async filePaths => {
+      const list = Array.isArray(filePaths) ? filePaths.filter(Boolean) : [];
+      if (!list.length) return;
+      await runGitAction('批量暂存', () => gitClient.stageFiles(list), {
+        onSuccess: () => setStatusMessage(`已暂存 ${list.length} 个文件`),
+      });
+    },
+    [runGitAction]
+  );
+
+  const handleStageAll = useCallback(async () => {
+    await runGitAction('全部暂存', () => gitClient.stageFiles('all'), {
+      onSuccess: () => showNotice('success', '已暂存全部改动'),
+    });
+  }, [runGitAction, showNotice]);
+
+  const handleUnstageFile = useCallback(
+    async filePath => {
+      await runGitAction('取消暂存', () => gitClient.unstageFiles([filePath]), {
+        onSuccess: () => setStatusMessage(`已取消暂存 ${filePath}`),
+        refreshOpts: { preferredPath: filePath, preferredScope: { mode: 'unstaged', commit: '' } },
+      });
+    },
+    [runGitAction]
+  );
+
+  const handleUnstageFiles = useCallback(
+    async filePaths => {
+      const list = Array.isArray(filePaths) ? filePaths.filter(Boolean) : [];
+      if (!list.length) return;
+      await runGitAction('批量取消暂存', () => gitClient.unstageFiles(list), {
+        onSuccess: () => setStatusMessage(`已取消暂存 ${list.length} 个文件`),
+      });
+    },
+    [runGitAction]
+  );
+
+  const handleUnstageAll = useCallback(async () => {
+    await runGitAction('全部取消暂存', () => gitClient.unstageFiles('all'), {
+      onSuccess: () => showNotice('success', '已取消暂存全部改动'),
+    });
+  }, [runGitAction, showNotice]);
+
+  const handleCommit = useCallback(
+    async ({ summary, description, amend, stageAllIfEmpty }) => {
+      const { ok } = await runGitAction(
+        amend ? '修订提交' : '提交',
+        () => gitClient.commitChanges({ summary, description, amend, stageAllIfEmpty }),
+        {
+          onSuccess: res => {
+            const label = res?.shortHash ? `${res.shortHash} · ${res.subject || summary}` : summary;
+            showNotice('success', `${amend ? '已修订提交' : '已提交'}：${label}`);
+          },
+          refreshOpts: {
+            preferredPath: '',
+            preferredScope: null,
+            autoSelectLatestIfClean: true,
+          },
+        }
+      );
+      return ok;
+    },
+    [runGitAction, showNotice]
+  );
+
+  // AlertDialog triggers
+  const requestDiscardFile = useCallback(item => {
+    if (!item?.path) return;
+    setConfirmDialog({
+      kind: 'discard',
+      title: '丢弃本地改动',
+      description: item.untracked
+        ? `确定永久删除未跟踪文件「${item.path}」？此操作不可撤销。`
+        : `确定丢弃对「${item.path}」的未暂存改动并恢复到上次提交状态？此操作不可撤销。`,
+      confirmLabel: '丢弃改动',
+      tone: 'danger',
+      payload: item,
+    });
+  }, []);
+
+  const requestRevertCommit = useCallback(commit => {
+    if (!commit?.hash) return;
+    const shortHash = commit.shortHash || String(commit.hash).slice(0, 7);
+    setConfirmDialog({
+      kind: 'revert',
+      title: '回滚提交',
+      description: `确定创建反向提交以回滚 ${shortHash}（${commit.subject || '无提交说明'}）？`,
+      confirmLabel: '确认回滚',
+      tone: 'danger',
+      payload: commit,
+    });
+  }, []);
+
+  const requestUndoLastCommit = useCallback(() => {
+    const shortHash =
+      repo?.lastCommit?.shortHash || (repo?.commit ? String(repo.commit).slice(0, 7) : 'HEAD');
+    setConfirmDialog({
+      kind: 'undo',
+      title: '撤销上次提交',
+      description: `确定将 HEAD 软重置到上一提交（撤销 ${shortHash}）？原有改动会保留在暂存区。`,
+      confirmLabel: '确认撤销',
+      tone: 'warning',
+      payload: null,
+    });
+  }, [repo?.commit, repo?.lastCommit?.shortHash]);
+
+  const requestApplyToFile = useCallback(
+    (resultText, isConflict) => {
+      if (!selectedPath) return;
+      const markResolved = Boolean(isConflict || diff?.conflict);
+      setConfirmDialog({
+        kind: 'apply',
+        title: '应用结果到文件',
+        description: markResolved
+          ? `确定将中间栏最终结果写入「${selectedPath}」并标记为已解决冲突（自动暂存）？`
+          : `确定将中间栏最终结果覆盖写入「${selectedPath}」？`,
+        confirmLabel: '应用到文件',
+        tone: 'primary',
+        payload: { path: selectedPath, content: resultText, markResolved },
+      });
+    },
+    [diff?.conflict, selectedPath]
+  );
+
+  const handleConfirmAction = useCallback(async () => {
+    const action = confirmDialog;
+    if (!action) return;
+    setConfirmDialog(null);
+
+    if (action.kind === 'discard') {
+      const item = action.payload;
+      await runGitAction(
+        '丢弃改动',
+        () => gitClient.discardFiles([{ path: item.path, untracked: Boolean(item.untracked) }]),
+        {
+          onSuccess: () => showNotice('success', `已丢弃 ${item.path} 的改动`),
+          refreshOpts: { preferredPath: '', preferredScope: null, autoSelectLatestIfClean: true },
+        }
+      );
+      return;
+    }
+
+    if (action.kind === 'revert') {
+      const commit = action.payload;
+      const shortHash = commit.shortHash || String(commit.hash).slice(0, 7);
+      await runGitAction('回滚提交', () => gitClient.revertCommit(commit.hash), {
+        onSuccess: () => showNotice('success', `已回滚提交 ${shortHash}`),
+        refreshOpts: { preferredCommitHash: '' },
+      });
+      return;
+    }
+
+    if (action.kind === 'undo') {
+      await runGitAction('撤销上次提交', () => gitClient.undoLastCommit(), {
+        onSuccess: () => showNotice('success', '已撤销上次提交，改动已保留在暂存区'),
+        refreshOpts: { preferredTab: 'changes', preferredScope: null, preferredPath: '' },
+      });
+      return;
+    }
+
+    if (action.kind === 'apply') {
+      const { path: targetPath, content, markResolved } = action.payload;
+      setApplyingFile(true);
+      try {
+        const res = await gitClient.applyFileContent(targetPath, content, markResolved);
+        showNotice(
+          'success',
+          markResolved
+            ? `已写入 ${targetPath}（${res?.bytes ?? 0} B）并标记冲突已解决`
+            : `已将合并结果写入 ${targetPath}（${res?.bytes ?? 0} B）`
+        );
+        await loadRepository({
+          forceInvalidateDiff: true,
+          preferredPath: targetPath,
+          preferredScope: markResolved ? { mode: 'staged', commit: '' } : scope,
+          preferredCommitHash: selectedCommitHash,
+        });
+      } catch (error) {
+        showNotice('danger', `写入文件失败：${formatError(error)}`);
+      } finally {
+        setApplyingFile(false);
+      }
+    }
+  }, [confirmDialog, loadRepository, runGitAction, scope, selectedCommitHash, showNotice]);
+
+  const handleSelectCommit = useCallback(
+    async commit => {
+      if (!commit?.hash) return;
+      setSelectedCommitHash(commit.hash);
+      const files = await loadCommitFiles(commit.hash);
+      if (files.length > 0) {
+        setScope({ mode: 'commit', commit: commit.hash });
+        setSelectedPath(files[0].path);
+        setViewerOverride(null);
+      }
+    },
+    [loadCommitFiles]
+  );
+
+  const handleCreateBranchFromCommit = useCallback(commit => {
+    setBranchStartCommit(commit);
+    setNewBranchName('');
+    setBranchPopoverOpen(true);
+  }, []);
+
+  const handleSidebarTabChange = useCallback(
+    async nextTab => {
+      setSidebarTab(nextTab);
+      setViewerOverride(null);
+      if (nextTab === 'history' && selectedCommitHash) {
+        const files = selectedCommitFiles.length
+          ? selectedCommitFiles
+          : await loadCommitFiles(selectedCommitHash);
+        if (files.length > 0 && scope.mode !== 'commit') {
+          setScope({ mode: 'commit', commit: selectedCommitHash });
+          setSelectedPath(files[0].path);
+        }
+      } else if (nextTab === 'changes') {
+        const firstUnstaged = workingGroups.unstaged[0];
+        const firstStaged = workingGroups.staged[0];
+        if (firstUnstaged) {
+          setScope({
+            mode: firstUnstaged.untracked || firstUnstaged.conflict ? 'working' : 'unstaged',
+            commit: '',
+          });
+          setSelectedPath(firstUnstaged.path);
+        } else if (firstStaged) {
+          setScope({ mode: 'staged', commit: '' });
+          setSelectedPath(firstStaged.path);
+        }
+      }
+    },
+    [loadCommitFiles, scope.mode, selectedCommitFiles, selectedCommitHash, workingGroups.staged, workingGroups.unstaged]
+  );
+
+  const handleSelectFile = useCallback(
+    (filePath, options = {}) => {
+      if (!filePath) return;
+      const mode = options.mode || 'working';
+      if (mode === 'commit' && options.commit) {
+        setScope({ mode: 'commit', commit: options.commit });
+        setViewerOverride(null);
+      } else if (mode === 'staged' || mode === 'unstaged' || mode === 'working') {
+        setScope({ mode, commit: '' });
+        setViewerOverride(null);
+      } else if (mode === 'file') {
+        setViewerOverride(null);
+      }
+      setSelectedPath(filePath);
+    },
+    []
+  );
+
+  const fileIndex = useMemo(
+    () => activeChanges.findIndex(item => item.path === selectedPath),
+    [activeChanges, selectedPath]
+  );
+
+  const handlePrevFile = useCallback(() => {
+    if (!activeChanges.length) return;
+    const targetIdx = fileIndex > 0 ? fileIndex - 1 : activeChanges.length - 1;
+    const target = activeChanges[targetIdx];
+    if (target) {
+      setViewerOverride(null);
+      setSelectedPath(target.path);
+    }
+  }, [activeChanges, fileIndex]);
+
+  const handleNextFile = useCallback(() => {
+    if (!activeChanges.length) return;
+    const targetIdx = fileIndex >= 0 && fileIndex < activeChanges.length - 1 ? fileIndex + 1 : 0;
+    const target = activeChanges[targetIdx];
+    if (target) {
+      setViewerOverride(null);
+      setSelectedPath(target.path);
+    }
+  }, [activeChanges, fileIndex]);
+
+  const handleToggleReviewed = useCallback(() => {
+    if (!repo || !selectedPath) return;
+    const key = reviewStorageKey(repo, selectedPath);
+    setReviewed(prev => {
+      const next = new Set(prev);
+      if (next.has(selectedPath)) {
+        next.delete(selectedPath);
+        safeRemove(key);
+      } else {
+        next.add(selectedPath);
+        safeSet(key, '1');
+      }
+      return next;
+    });
+  }, [repo, selectedPath]);
+
+  const handleNoteChange = useCallback(
+    value => {
+      setNote(value);
+      if (!repo || !selectedPath) return;
+      const key = noteStorageKey(repo, selectedPath);
+      const trimmed = value.trim();
+      if (trimmed) safeSet(key, value);
+      else safeRemove(key);
+      setNotedPaths(prev => {
+        const next = new Set(prev);
+        if (trimmed) next.add(selectedPath);
+        else next.delete(selectedPath);
+        return next;
+      });
+    },
+    [repo, selectedPath]
+  );
+
+  const resolveMediaUrl = useCallback(
+    target => resolveRepoRelativePath(selectedPath, target),
+    [selectedPath]
+  );
+
+  useEffect(() => {
+    function onKeyDown(event) {
+      if (event.altKey && !event.ctrlKey && !event.metaKey) {
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault();
+          handlePrevFile();
+          return;
+        }
+        if (event.key === 'ArrowRight') {
+          event.preventDefault();
+          handleNextFile();
+          return;
+        }
+      }
+      if (
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'r' &&
+        !isEditableElement(event.target)
+      ) {
+        if (selectedPath) {
+          event.preventDefault();
+          handleToggleReviewed();
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleNextFile, handlePrevFile, handleToggleReviewed, selectedPath]);
+
+  const scopeLabel = useMemo(() => getScopeLabel(scope, commits), [scope, commits]);
+  const repoName =
+    repo?.name || (repo?.path ? repo.path.split(/[\\/]/).filter(Boolean).at(-1) : '未选择仓库');
+  const branchLabel = branchesData.current || repo?.branch || 'HEAD';
+  const aheadCount = Number(repo?.ahead || 0);
+  const behindCount = Number(repo?.behind || 0);
+  const hasRemote = Boolean(repo?.hasRemote);
+  const hasNote = Boolean(selectedPath && notedPaths.has(selectedPath));
+  const isCurrentReviewed = Boolean(selectedPath && reviewed.has(selectedPath));
+  const activeRawUrl = selectedPath ? gitClient.rawFileUrl(selectedPath) : '';
+
+  const fallbackFileMeta = useMemo(() => {
+    if (!selectedPath) return null;
+    if (activeFile && activeFile.path === selectedPath) return activeFile;
+    if (selectedRepoFile) {
+      return {
+        ...selectedRepoFile,
+        kind: selectedKind,
+      };
+    }
+    const name = selectedPath.split('/').at(-1) || selectedPath;
+    return { path: selectedPath, name, kind: selectedKind, size: 0 };
+  }, [activeFile, selectedKind, selectedPath, selectedRepoFile]);
+
+  const localBranches = branchesData.locals?.length
+    ? branchesData.locals
+    : branchLabel
+      ? [{ name: branchLabel, current: true, upstream: repo?.upstream || '', ahead: aheadCount, behind: behindCount }]
+      : [];
+
+  return (
+    <LocaleProvider locale="zh-CN">
+      <Theme
+        recipe="product"
+        wildness="wild"
+        scheme={theme}
+        density="compact"
+        className="app-theme"
+      >
+        <div className="app-shell">
+          <header className="topbar">
+            <div className="topbar-left">
+              <div className="brand-lockup">
+                <span className="brand-mark" aria-hidden="true">GR</span>
+                <div className="brand-copy">
+                  <div className="brand-title-row">
+                    <strong className="brand-title">GitReviewLite</strong>
+                  </div>
+                </div>
+              </div>
+
+              <div className="repo-summary" title={repo?.path || ''}>
+                <strong className="repo-name">{repoName}</strong>
+              </div>
+            </div>
+
+            <div className="topbar-git-bar">
+              <Popover.Root
+                open={branchPopoverOpen}
+                onOpenChange={open => {
+                  setBranchPopoverOpen(open);
+                  if (!open) setBranchStartCommit(null);
+                }}
+              >
+                <Popover.Trigger
+                  render={
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="branch-trigger-btn"
+                      disabled={!repo || gitBusy}
+                      title={`当前分支: ${branchLabel}`}
+                    >
+                      <span className="branch-trigger-label">分支: {branchLabel}</span>
+                      <span className="branch-trigger-caret" aria-hidden="true">▾</span>
+                    </Button>
+                  }
+                />
+                <Popover.Content side="bottom" align="start" sideOffset={6} className="branch-popover">
+                  <div className="branch-popover-header">
+                    <strong>切换或新建分支</strong>
+                    {branchStartCommit ? (
+                      <Badge tone="info">基于 {branchStartCommit.shortHash}</Badge>
+                    ) : null}
+                  </div>
+                  <div className="branch-list" role="list" aria-label="本地分支列表">
+                    {localBranches.map(b => (
+                      <button
+                        key={b.name}
+                        type="button"
+                        className={'branch-item' + (b.current ? ' is-current' : '')}
+                        onClick={() => handleCheckoutBranch(b.name)}
+                        disabled={gitBusy}
+                      >
+                        <span className="branch-item-name">
+                          {b.current ? '✓ ' : ''}
+                          {b.name}
+                        </span>
+                        <span className="branch-item-meta">
+                          {b.behind > 0 ? <span className="sync-badge is-behind">↓{b.behind}</span> : null}
+                          {b.ahead > 0 ? <span className="sync-badge is-ahead">↑{b.ahead}</span> : null}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <form className="branch-create-row" onSubmit={handleCreateBranchSubmit}>
+                    <Input
+                      className="branch-create-input"
+                      placeholder={
+                        branchStartCommit
+                          ? `基于 ${branchStartCommit.shortHash} 的新分支名`
+                          : '+ 新建分支名…'
+                      }
+                      aria-label="新分支名称"
+                      value={newBranchName}
+                      onChange={event => setNewBranchName(event.target.value)}
+                      disabled={gitBusy}
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      variant="primary"
+                      disabled={gitBusy || !newBranchName.trim()}
+                    >
+                      创建
+                    </Button>
+                  </form>
+                </Popover.Content>
+              </Popover.Root>
+
+              <div className="topbar-sync-group" role="group" aria-label="远端同步">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="sync-btn"
+                  onClick={handlePull}
+                  disabled={!repo || !hasRemote || gitBusy}
+                  title={hasRemote ? '从远端拉取 (git pull --ff-only)' : '未配置远程仓库'}
+                >
+                  <span>拉取</span>
+                  {behindCount > 0 ? <span className="sync-badge is-behind">↓{behindCount}</span> : null}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="sync-btn"
+                  onClick={handlePush}
+                  disabled={!repo || !hasRemote || gitBusy}
+                  title={hasRemote ? '推送到远端 (git push)' : '未配置远程仓库'}
+                >
+                  <span>推送</span>
+                  {aheadCount > 0 ? <span className="sync-badge is-ahead">↑{aheadCount}</span> : null}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={handleRefresh}
+                  disabled={repoLoading || gitBusy}
+                  loading={repoLoading}
+                  title={hasRemote ? 'Fetch 远端并刷新全部数据' : '刷新仓库状态'}
+                >
+                  刷新
+                </Button>
+              </div>
+            </div>
+
+            <div className="top-actions">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setSidebarOpen(value => !value)}
+                aria-pressed={!sidebarOpen}
+                title={sidebarOpen ? '收起侧边栏' : '展开侧边栏'}
+              >
+                {sidebarOpen ? '收起列表' : '展开列表'}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setTheme(current => (current === 'dark' ? 'light' : 'dark'))}
+                aria-label={`切换到${theme === 'dark' ? '亮色' : '深色'}主题`}
+              >
+                {theme === 'dark' ? '☀ 亮色' : '☾ 深色'}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={handleChooseRepository}
+                disabled={!canChooseRepository || repoLoading || gitBusy}
+                title={
+                  canChooseRepository
+                    ? '打开本地 Git 仓库目录'
+                    : '浏览器预览模式不支持目录选择，请在 Electron 桌面端打开'
+                }
+              >
+                打开仓库
+              </Button>
+            </div>
+          </header>
+
+          {gitNotice ? (
+            <div className="git-notice-wrap">
+              <Alert
+                tone={gitNotice.tone}
+                announcement={gitNotice.tone === 'danger' ? 'assertive' : 'polite'}
+                onDismiss={() => setGitNotice(null)}
+                closeLabel="关闭提示"
+                className="git-notice-alert"
+              >
+                {gitNotice.message}
+              </Alert>
+            </div>
+          ) : null}
+
+          <main className={'workspace' + (sidebarOpen ? '' : ' is-sidebar-collapsed')}>
+            {sidebarOpen ? (
+              <FileTreePanel
+                sidebarTab={sidebarTab}
+                onSidebarTabChange={handleSidebarTabChange}
+                workingGroups={workingGroups}
+                commits={commits}
+                selectedCommitHash={selectedCommitHash}
+                selectedCommitFiles={selectedCommitFiles}
+                selectedCommitLoading={selectedCommitLoading}
+                onSelectCommit={handleSelectCommit}
+                onRevertCommit={requestRevertCommit}
+                onCreateBranchFromCommit={handleCreateBranchFromCommit}
+                onStageFile={handleStageFile}
+                onStageFiles={handleStageFiles}
+                onStageAll={handleStageAll}
+                onUnstageFile={handleUnstageFile}
+                onUnstageFiles={handleUnstageFiles}
+                onUnstageAll={handleUnstageAll}
+                onDiscardFile={requestDiscardFile}
+                onCommit={handleCommit}
+                onUndoLastCommit={requestUndoLastCommit}
+                gitBusy={gitBusy}
+                changes={combinedWorkingChanges}
+                repoFiles={repoFiles}
+                changesByPath={workingChangesByPath}
+                selectedPath={selectedPath}
+                selectedScopeMode={scope.mode}
+                reviewed={reviewed}
+                notedPaths={notedPaths}
+                repo={repo}
+                onSelect={handleSelectFile}
+                onCollapse={() => setSidebarOpen(false)}
+              />
+            ) : null}
+
+            <section className="review-panel" aria-label="代码差异与文件预览区">
+              <Card className="diff-card" density="flush">
+                {repoError && !combinedWorkingChanges.length && !repoFiles.length && !diff && !activeFile ? (
+                  <div className="diff-state">
+                    <Empty
+                      variant="error"
+                      title="无法读取仓库"
+                      description={repoError}
+                      actions={
+                        <Button size="sm" variant="secondary" onClick={handleRefresh}>
+                          重试
+                        </Button>
+                      }
+                    />
+                  </div>
+                ) : !repo && !repoLoading ? (
+                  <div className="diff-state">
+                    <Empty
+                      variant="empty"
+                      title="打开一个本地 Git 仓库"
+                      description="管理工作区变更、提交历史、分支同步及多格式文件预览。"
+                      actions={
+                        canChooseRepository ? (
+                          <Button variant="primary" onClick={handleChooseRepository}>
+                            打开仓库
+                          </Button>
+                        ) : undefined
+                      }
+                    />
+                  </div>
+                ) : !selectedPath && !activeChanges.length && !repoLoading ? (
+                  <div className="diff-state">
+                    <Empty
+                      variant="empty"
+                      title="工作区干净"
+                      description="当前没有待审查的差异文件，可切换左侧「历史」或「文件」页签浏览仓库内容。"
+                      actions={
+                        commits.length > 0 ? (
+                          <Button
+                            variant="secondary"
+                            onClick={() => handleSidebarTabChange('history')}
+                          >
+                            查看提交历史 ({commits[0].shortHash})
+                          </Button>
+                        ) : undefined
+                      }
+                    />
+                  </div>
+                ) : showMediaViewer ? (
+                  <MediaFileViewer
+                    file={fallbackFileMeta}
+                    rawUrl={activeRawUrl}
+                    loading={activeFileLoading || (!activeFile && !activeFileError && !isDirectMedia)}
+                    error={activeFileError}
+                    hasDiff={hasDiff && !isDirectMedia}
+                    onSwitchToDiff={
+                      hasDiff && !isDirectMedia ? () => setViewerOverride('diff') : undefined
+                    }
+                    sidebarOpen={sidebarOpen}
+                    onToggleSidebar={() => setSidebarOpen(value => !value)}
+                    reviewed={isCurrentReviewed}
+                    onToggleReviewed={handleToggleReviewed}
+                    hasNote={hasNote}
+                    notesOpen={notesOpen}
+                    onToggleNotes={() => setNotesOpen(value => !value)}
+                    resolveMediaUrl={resolveMediaUrl}
+                  />
+                ) : (
+                  <IdeaDiffViewer
+                    diff={diff?.__scopeKey === diffKey ? diff : null}
+                    loading={diffLoading || (repoLoading && !diff)}
+                    error={diffError}
+                    fileIndex={fileIndex >= 0 ? fileIndex : 0}
+                    fileCount={activeChanges.length}
+                    onPrevFile={handlePrevFile}
+                    onNextFile={handleNextFile}
+                    reviewed={isCurrentReviewed}
+                    onToggleReviewed={handleToggleReviewed}
+                    hasNote={hasNote}
+                    notesOpen={notesOpen}
+                    onToggleNotes={() => setNotesOpen(value => !value)}
+                    decisionKey={`${repo?.path || ''}::${diffKey}`}
+                    sidebarOpen={sidebarOpen}
+                    onToggleSidebar={() => setSidebarOpen(value => !value)}
+                    onSwitchToPreview={
+                      PREVIEWABLE_DIFF_KINDS.has(selectedKind)
+                        ? () => setViewerOverride('preview')
+                        : undefined
+                    }
+                    canApplyToFile={isWorkingDiffMode}
+                    applyingFile={applyingFile}
+                    onApplyToFile={isWorkingDiffMode ? requestApplyToFile : undefined}
+                  />
+                )}
+              </Card>
+
+              <ReviewNotesDrawer
+                open={notesOpen}
+                filePath={selectedPath}
+                note={note}
+                onChange={handleNoteChange}
+                onClose={() => setNotesOpen(false)}
+              />
+            </section>
+          </main>
+
+          <footer className="statusbar">
+            <span className="status-dot" aria-hidden="true" />
+            <span className="status-message" title={statusMessage}>{statusMessage}</span>
+            <span className="status-divider" aria-hidden="true">|</span>
+            <span className="status-scope">{scopeLabel}</span>
+            {selectedChange ? (
+              <>
+                <span className="status-divider" aria-hidden="true">|</span>
+                <span className="status-stats">
+                  {selectedChange.binary
+                    ? 'BINARY'
+                    : `+${selectedChange.added || 0} -${selectedChange.deleted || 0}`}
+                </span>
+              </>
+            ) : selectedRepoFile ? (
+              <>
+                <span className="status-divider" aria-hidden="true">|</span>
+                <span className="status-stats">{formatBytes(selectedRepoFile.size)}</span>
+              </>
+            ) : null}
+            <span className="status-spacer" />
+            <span className="status-shortcuts">Alt+←/→ 切文件 · R 已审 · Ctrl+Z 撤销选块</span>
+            <span className="status-divider" aria-hidden="true">|</span>
+            <span className="status-readonly">
+              {scope.mode === 'commit' ? '历史提交 · 只读审查' : '本地工作区 · 写操作需确认'}
+            </span>
+          </footer>
+
+          <AlertDialog.Root
+            open={Boolean(confirmDialog)}
+            onOpenChange={open => {
+              if (!open) setConfirmDialog(null);
+            }}
+          >
+            <AlertDialog.Content>
+              <AlertDialog.Header>
+                <AlertDialog.Title>{confirmDialog?.title || '确认操作'}</AlertDialog.Title>
+              </AlertDialog.Header>
+              <AlertDialog.Body>
+                <AlertDialog.Description>
+                  {confirmDialog?.description || ''}
+                </AlertDialog.Description>
+              </AlertDialog.Body>
+              <AlertDialog.Footer>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setConfirmDialog(null)}
+                >
+                  取消
+                </Button>
+                <Button
+                  variant={confirmDialog?.tone === 'danger' ? 'danger' : 'primary'}
+                  size="sm"
+                  onClick={handleConfirmAction}
+                >
+                  {confirmDialog?.confirmLabel || '确定'}
+                </Button>
+              </AlertDialog.Footer>
+            </AlertDialog.Content>
+          </AlertDialog.Root>
+        </div>
+      </Theme>
+    </LocaleProvider>
+  );
 }
 
-function PaneSection({ section, index, side, resultStart, sectionHeight, active, resolved, onActivate, onUpdate, onUpdateContextLine, onExpandGap, onNotice, sectionRef }) {
-  const style = { minHeight: sectionHeight + 'px', height: sectionHeight + 'px' };
-  if (section.type === 'gap') return <button type="button" className="pane-gap" style={style} onClick={() => onExpandGap(index)} aria-label="展开未变更内容">{side === 'result' ? '… ' + section.count + ' 行未变更内容已折叠' : ''}</button>;
-  const left = section.left || [];
-  const right = section.right || [];
-  const result = section.result || [];
-  const rowCount = Math.max(left.length, right.length, result.length, 1);
-  if (section.type === 'context') {
-    return <div className="pane-context" style={style}>{Array.from({ length: rowCount }, (_, lineIndex) => {
-      if (side === 'left') return <CodeLine key={lineIndex} line={left[lineIndex]} />;
-      if (side === 'right') return <CodeLine key={lineIndex} line={right[lineIndex]} />;
-      return <EditableResultLine key={lineIndex} line={result[lineIndex]} onChange={value => onUpdateContextLine(index, lineIndex, value)} />;
-    })}</div>;
-  }
-  const isConflict = section.type === 'conflict';
-  if (side === 'left') return <div onMouseEnter={onActivate} onFocus={onActivate} className={'pane-source-shell left-shell' + (active ? ' is-active' : '')} style={style}><div ref={sectionRef} className={'pane-change-source left-source' + (isConflict ? ' is-conflict' : '')}>{Array.from({ length: rowCount }, (_, lineIndex) => <CodeLine key={lineIndex} line={left[lineIndex]} tone="left" compareText={result[lineIndex]?.text} />)}</div><div className="merge-source-actions left-source-actions"><button type="button" title="忽略左侧变更" aria-label="忽略左侧变更" onClick={() => { onUpdate(index, right.map(line => line.text).join('\n')); onNotice('Ignored Left change'); }}>×</button><button type="button" title="使用左侧" aria-label="使用左侧" onClick={() => { onUpdate(index, left.map(line => line.text).join('\n')); onNotice('Applied Left change'); }}>»</button></div></div>;
-  if (side === 'right') return <div onMouseEnter={onActivate} onFocus={onActivate} className={'pane-source-shell right-shell' + (active ? ' is-active' : '')} style={style}><div className={'pane-change-source right-source' + (isConflict ? ' is-conflict' : '')}>{Array.from({ length: rowCount }, (_, lineIndex) => <CodeLine key={lineIndex} line={right[lineIndex]} tone="right" compareText={result[lineIndex]?.text} />)}</div><div className="merge-source-actions right-source-actions"><button type="button" title="使用右侧" aria-label="使用右侧" onClick={() => { onUpdate(index, right.map(line => line.text).join('\n')); onNotice('Applied Right change'); }}>«</button><button type="button" title="忽略右侧变更" aria-label="忽略右侧变更" onClick={() => { onUpdate(index, left.map(line => line.text).join('\n')); onNotice('Ignored Right change'); }}>×</button></div></div>;
-  const resultValue = result.map(line => line.text).join('\n');
-  return <div ref={sectionRef} onMouseEnter={onActivate} onFocus={onActivate} className={'pane-change-result ' + (isConflict ? 'is-conflict' : '') + (resolved ? ' is-resolved' : '') + (active ? ' is-active' : '')} style={style}>
-    <div className="merge-editor">
-      <div className="merge-editor-gutter">{Array.from({ length: rowCount }, (_, lineIndex) => <span key={lineIndex}>{result[lineIndex]?.number || resultStart + lineIndex}</span>)}</div>
-      <textarea aria-label={'编辑第 ' + resultStart + ' 行附近的合并结果'} rows={Math.max(result.length, 1)} value={resultValue} onChange={event => onUpdate(index, event.target.value)} spellCheck="false" />
-    </div>
-  </div>;
-}
-
-function inlineDiffParts(text, compareText) {
-  if (!compareText || text === compareText) return [{ text, changed: false }];
-  let prefix = 0;
-  while (prefix < text.length && prefix < compareText.length && text[prefix] === compareText[prefix]) prefix += 1;
-  let suffix = 0;
-  while (suffix < text.length - prefix && suffix < compareText.length - prefix && text[text.length - 1 - suffix] === compareText[compareText.length - 1 - suffix]) suffix += 1;
-  const changedEnd = text.length - suffix;
-  return [
-    { text: text.slice(0, prefix), changed: false },
-    { text: text.slice(prefix, changedEnd), changed: true },
-    { text: text.slice(changedEnd), changed: false },
-  ].filter(part => part.text);
-}
-
-function CodeLine({ line, tone = '', center = false, compareText }) {
-  const text = line?.text ?? '';
-  return <div className={'merge-code-line ' + tone + (center ? ' center-line' : '')}><span className="merge-line-number">{line?.number ?? ''}</span><span className="merge-line-marker">{tone === 'left' && line ? '−' : tone === 'right' && line ? '+' : ''}</span><code>{inlineDiffParts(text, compareText).map((part, index) => part.changed ? <mark key={index}>{part.text}</mark> : <span key={index}>{part.text}</span>)}</code></div>;
-}
-
-function EditableResultLine({ line, onChange }) {
-  return <div className="merge-code-line center-line editable-result-line"><span className="merge-line-number">{line?.number ?? ''}</span><span className="merge-line-marker" /><textarea aria-label={'编辑第 ' + (line?.number || '') + ' 行'} rows={1} value={line?.text ?? ''} onChange={event => onChange(event.target.value)} spellCheck="false" /></div>;
-}
-
-function FileTree({ nodes, selectedPath, reviewed, onSelect }) { return <div className="file-tree">{nodes.map(node => <FileTreeNode key={node.type + '-' + node.path} node={node} level={0} selectedPath={selectedPath} reviewed={reviewed} onSelect={onSelect} />)}</div>; }
-function FileTreeNode({ node, level, selectedPath, reviewed, onSelect }) {
-  const [open, setOpen] = useState(true);
-  if (node.type === 'folder') {
-    return <div className="tree-folder-group"><button className="tree-folder" style={{ '--tree-level': level }} type="button" onClick={() => setOpen(value => !value)} aria-expanded={open}><span className="tree-caret">{open ? '▾' : '▸'}</span><span className="tree-folder-icon">📁</span><span>{node.name}</span></button>{open && node.children.map(child => <FileTreeNode key={child.type + '-' + child.path} node={child} level={level + 1} selectedPath={selectedPath} reviewed={reviewed} onSelect={onSelect} />)}</div>;
-  }
-  const change = node.change;
-  return <button className={'file-row tree-file' + (change.path === selectedPath ? ' is-active' : '') + (reviewed.has(change.path) ? ' is-reviewed' : '')} style={{ '--tree-level': level }} onClick={() => onSelect(change.path)} type="button"><span className={'file-status status-' + statusClass(change.status)}>{statusLabel(change.status)}</span><span className="file-name">{node.name}</span><span className="file-stats">{change.added ? '+' + change.added : ''}{change.deleted ? ' −' + change.deleted : ''}</span></button>;
-}
-function ErrorBoundary({ children }) { return children; }
-createRoot(document.getElementById('root')).render(<ErrorBoundary><App /></ErrorBoundary>);
+createRoot(document.getElementById('root')).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>
+);
