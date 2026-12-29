@@ -179,14 +179,15 @@ button, textarea { font: inherit; }
 .merge-editor-gutter { display: flex; flex-direction: column; align-items: flex-end; padding-left: 28px; padding-right: 8px; color: var(--muted); line-height: 23px; user-select: none; }
 .merge-editor textarea { width: 100%; min-height: 23px; padding: 0 8px 0 0; resize: vertical; overflow: auto; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; line-height: 23px; white-space: pre; }
 .editable-result-line textarea { width: 100%; min-height: 23px; padding: 0 8px 0 0; resize: none; overflow: hidden; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; line-height: 23px; white-space: pre; }
-.merge-source-actions { position: absolute; z-index: 4; top: 2px; display: flex; gap: 2px; pointer-events: none; opacity: .22; transition: opacity .12s ease; }
+.merge-source-actions { position: absolute; z-index: 4; top: 0; display: flex; gap: 2px; pointer-events: none; opacity: .78; transition: opacity .12s ease; }
 .pane-source-shell:hover .merge-source-actions, .pane-source-shell:focus-within .merge-source-actions, .pane-source-shell.is-active .merge-source-actions { opacity: 1; }
 .left-source-actions { right: 3px; }
 .right-source-actions { left: 3px; }
-.merge-source-actions button { width: 22px; height: 22px; padding: 0; pointer-events: auto; border: 1px solid var(--line); border-radius: 3px; background: var(--panel-raised); color: var(--text); cursor: pointer; font: 15px/20px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.merge-source-actions button { width: 26px; height: 24px; padding: 0; pointer-events: auto; border: 1px solid var(--line); border-radius: 3px; background: var(--panel-raised); color: var(--text); cursor: pointer; font: 15px/22px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
 .merge-source-actions button:hover { border-color: var(--accent); background: var(--selection); }
 .merge-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; border-top: 1px solid var(--line); background: var(--panel); }
 .merge-footer-left, .merge-footer-right { display: flex; align-items: center; gap: 8px; }
+.merge-notice { min-width: 190px; color: var(--accent); font: 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
 .footer-button { min-width: 112px; padding: 7px 14px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-raised); color: var(--text); cursor: pointer; font: 600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
 .footer-button.primary { border-color: var(--accent); background: var(--accent); color: #fff; }
 .footer-button:disabled { cursor: not-allowed; opacity: .55; }
