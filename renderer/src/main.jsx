@@ -103,7 +103,7 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState(initialStatus);
   const [error, setError] = useState('');
-  const [theme, setTheme] = useState(() => safeGet(themeStorageKey) === 'light' ? 'light' : 'dark');
+  const [theme, setTheme] = useState(() => safeGet(themeStorageKey) || 'light');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -217,8 +217,23 @@ function App() {
     )));
   }
 
+  function updateContextLine(sectionIndex, lineIndex, value) {
+    setSections(previous => previous.map((section, currentIndex) => {
+      if (currentIndex !== sectionIndex) return section;
+      return { ...section, result: section.result.map((line, currentLine) => currentLine === lineIndex ? { ...line, text: value } : line) };
+    }));
+  }
+
   function chooseAll(side) {
     setSections(previous => applySide(previous, side));
+  }
+
+  function chooseNonConflicting(side) {
+    setSections(previous => previous.map(section => {
+      if (section.type !== 'change') return section;
+      const source = side === 'left' ? section.left : section.right;
+      return { ...section, result: source.map(line => ({ text: line.text, number: '' })) };
+    }));
   }
 
   async function saveMergedFile(closeAfterSave = false) {
@@ -232,7 +247,10 @@ function App() {
       setSections(cloneSections(updated.sections));
       setStatus('已应用合并结果 ' + selectedPath);
       if (closeAfterSave) {
-        await refresh(repo, '');
+        setSelectedPath('');
+        setMergeModel(null);
+        setSections([]);
+        setNote('');
         setStatus('已保存并关闭当前文件');
       }
     } catch (cause) {
@@ -243,7 +261,7 @@ function App() {
     }
   }
 
-  return <LocaleProvider locale="zh-CN"><Theme scheme={theme} wildness="standard" density="compact" className="app-theme"><div className="app-shell">
+  return <LocaleProvider locale="zh-CN"><Theme scheme={theme} wildness="standard" density="compact" className="app-theme"><div className={'app-shell' + (mergeModel ? ' merge-mode' : '')}>
     <header className="topbar">
       <div className="brand-lockup"><span className="brand-mark">GR</span><div><strong>GitReviewLite</strong><span>本地 Git 变更审查</span></div></div>
       <div className="repo-summary"><strong>{repoName}</strong><span>{branch} · {repo?.commit || '未提交'}</span></div>
@@ -254,7 +272,7 @@ function App() {
       <section className="review-panel">
         <Card className="diff-card" density="flush">
           <CardHeader className="diff-heading"><div className="diff-title-wrap"><CardTitle as="h2">{selectedPath || '选择一个文件'}</CardTitle><CardDescription>{mergeModel ? mergeModel.stats.changes + ' 个变更块 · ' + mergeModel.stats.conflicts + ' 个冲突' : '三方合并编辑器'}</CardDescription></div><Button size="sm" variant={reviewed.has(selectedPath) ? 'secondary' : 'primary'} disabled={!selectedPath} onClick={toggleReviewed}>{reviewed.has(selectedPath) ? '已审查' : '标记为已审查'}</Button></CardHeader>
-          <CardContent className="diff-content">{error ? <div className="error-state">{error}</div> : mergeModel ? <MergeViewer model={mergeModel} sections={sections} resultLineStarts={resultLineStarts} onUpdateSection={updateSection} onChooseAll={chooseAll} onSave={saveMergedFile} canSave={canSave} saving={saving} /> : <div className="empty-state">选择文件后打开三方合并编辑器</div>}</CardContent>
+          <CardContent className="diff-content">{error ? <div className="error-state">{error}</div> : mergeModel ? <MergeViewer model={mergeModel} sections={sections} resultLineStarts={resultLineStarts} onUpdateSection={updateSection} onUpdateContextLine={updateContextLine} onChooseAll={chooseAll} onChooseNonConflicting={chooseNonConflicting} onSave={saveMergedFile} canSave={canSave} saving={saving} /> : <div className="empty-state">选择文件后打开三方合并编辑器</div>}</CardContent>
         </Card>
         <Card className="note-card" density="flush"><CardHeader className="note-heading"><div><CardTitle as="h3">审查备注</CardTitle><CardDescription>备注仅保存在本机</CardDescription></div><Badge tone="info">LOCAL</Badge></CardHeader><CardContent><TextArea aria-label="审查备注" value={note} onChange={updateNote} disabled={!selectedPath} placeholder="记录一个需要回看的问题……" rows={3} /></CardContent></Card>
       </section>
@@ -263,9 +281,12 @@ function App() {
   </div></Theme></LocaleProvider>;
 }
 
-function MergeViewer({ model, sections, resultLineStarts, onUpdateSection, onChooseAll, onSave, canSave, saving }) {
+function MergeViewer({ model, sections, resultLineStarts, onUpdateSection, onUpdateContextLine, onChooseAll, onChooseNonConflicting, onSave, canSave, saving }) {
   const blockRefs = useRef([]);
+  const paneRefs = useRef([]);
   const changeIndexes = useMemo(() => sections.map((section, index) => (section.type === 'change' || section.type === 'conflict' ? index : -1)).filter(index => index >= 0), [sections]);
+  const sectionHeights = useMemo(() => sections.map(section => section.type === 'gap' ? 25 : Math.max(section.left?.length || 0, section.right?.length || 0, section.result?.length || 0, 1) * 23), [sections]);
+  const totalHeight = sectionHeights.reduce((sum, height) => sum + height, 0) || 1;
   const [activeChange, setActiveChange] = useState(0);
   const moveChange = direction => {
     if (!changeIndexes.length) return;
@@ -275,49 +296,87 @@ function MergeViewer({ model, sections, resultLineStarts, onUpdateSection, onCho
     setActiveChange(nextIndex);
     blockRefs.current[nextIndex]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
+  const syncScroll = sourceIndex => event => {
+    const top = event.currentTarget.scrollTop;
+    paneRefs.current.forEach((pane, index) => {
+      if (pane && index !== sourceIndex && Math.abs(pane.scrollTop - top) > 1) pane.scrollTop = top;
+    });
+  };
+  const renderPane = side => <div className="merge-pane-wrap">
+    <div className={'merge-pane ' + side} ref={element => { paneRefs.current[{ left: 0, result: 1, right: 2 }[side]] = element; }} onScroll={syncScroll({ left: 0, result: 1, right: 2 }[side])}>
+      <div className="merge-pane-content">
+        {sections.map((section, index) => <PaneSection key={section.type + '-' + index} section={section} index={index} side={side} resultStart={resultLineStarts[index]} sectionHeight={sectionHeights[index]} onUpdate={onUpdateSection} onUpdateContextLine={onUpdateContextLine} sectionRef={(side === 'result' && (section.type === 'change' || section.type === 'conflict')) ? element => { blockRefs.current[index] = element; } : undefined} />)}
+      </div>
+    </div>
+    <div className="pane-overview" aria-hidden="true">{sections.map((section, index) => (section.type === 'change' || section.type === 'conflict') ? <span key={index} className={section.type === 'conflict' ? 'overview-conflict' : 'overview-change'} style={{ top: (sectionHeights.slice(0, index).reduce((sum, height) => sum + height, 0) / totalHeight * 100) + '%', height: Math.max(2, sectionHeights[index] / totalHeight * 100) + '%' }} /> : null)}</div>
+  </div>;
   return <div className="merge-viewer">
     <div className="merge-toolbar">
-      <div className="merge-toolbar-left"><button type="button" className="toolbar-icon" aria-label="上一个变更" disabled={!changeIndexes.length} onClick={() => moveChange(-1)}>↑</button><button type="button" className="toolbar-icon" aria-label="下一个变更" disabled={!changeIndexes.length} onClick={() => moveChange(1)}>↓</button><span className="toolbar-divider" /><span>应用无冲突更改</span><button type="button" onClick={() => onChooseAll('left')}>» 左侧</button><button type="button" onClick={() => onChooseAll('right')}>« 右侧</button><button type="button" className="toolbar-icon" aria-label="设置">⚙</button></div>
+      <div className="merge-toolbar-left"><button type="button" className="toolbar-icon" aria-label="上一个变更" disabled={!changeIndexes.length} onClick={() => moveChange(-1)}>↑</button><button type="button" className="toolbar-icon" aria-label="下一个变更" disabled={!changeIndexes.length} onClick={() => moveChange(1)}>↓</button><span className="toolbar-divider" /><span>应用无冲突更改</span><button type="button" onClick={() => onChooseNonConflicting('left')}>» 左侧</button><button type="button" onClick={() => onChooseNonConflicting('both')}>»« 全部</button><button type="button" onClick={() => onChooseNonConflicting('right')}>« 右侧</button><button type="button" className="toolbar-icon" aria-label="设置">⚙</button></div>
       <span className="merge-count">{model.stats.changes} 个变更，{model.stats.conflicts} 个冲突</span>
     </div>
     <div className="merge-head">
-      <div><span className="lock-mark">▣</span>{model.leftLabel}<button type="button" className="details-button">查看详情</button></div>
+      <div><span className="lock-mark">🔒</span>{model.leftLabel}<button type="button" className="details-button">查看详情</button></div>
       <div><strong>Result</strong><span className="result-path">{model.path}</span></div>
-      <div><span className="lock-mark">▣</span>{model.rightLabel}<button type="button" className="details-button">查看详情</button></div>
+      <div><span className="lock-mark">🔒</span>{model.rightLabel}<button type="button" className="details-button">查看详情</button></div>
     </div>
-    <div className="merge-scroll">
-      {sections.map((section, index) => <MergeSection key={section.type + '-' + index} section={section} index={index} resultStart={resultLineStarts[index]} onUpdate={onUpdateSection} sectionRef={(section.type === 'change' || section.type === 'conflict') ? element => { blockRefs.current[index] = element; } : undefined} />)}
+    <div className="merge-panes">
+      {renderPane('left')}
+      {renderPane('result')}
+      {renderPane('right')}
     </div>
-    <div className="merge-footer"><button type="button" className="footer-button" disabled={!canSave || saving} onClick={() => onSave(true)}>保存并关闭</button><button type="button" className="footer-button primary" disabled={!canSave || saving} onClick={() => onSave(false)}>{saving ? '正在应用…' : '应用更改'}</button></div>
+    <div className="merge-footer"><div className="merge-footer-left"><button type="button" className="footer-button" disabled={!canSave || saving} onClick={() => onChooseAll('left')}>接受左侧</button><button type="button" className="footer-button" disabled={!canSave || saving} onClick={() => onChooseAll('right')}>接受右侧</button></div><div className="merge-footer-right"><button type="button" className="footer-button" disabled={!canSave || saving} onClick={() => onSave(true)}>保存并关闭</button><button type="button" className="footer-button primary" disabled={!canSave || saving} onClick={() => onSave(false)}>{saving ? '正在应用…' : '应用更改'}</button></div></div>
   </div>;
 }
 
-function MergeSection({ section, index, resultStart, onUpdate, sectionRef }) {
-  if (section.type === 'gap') return <div className="merge-gap">… {section.count} 行未变更内容已折叠</div>;
-  if (section.type === 'context') {
-    const count = Math.max(section.left.length, section.right.length, section.result.length);
-    return <div className="merge-context">{Array.from({ length: count }, (_, lineIndex) => <div className="merge-line-row" key={lineIndex}><CodeLine line={section.left[lineIndex]} /><CodeLine line={section.result[lineIndex]} center /><CodeLine line={section.right[lineIndex]} /></div>)}</div>;
-  }
+function PaneSection({ section, index, side, resultStart, sectionHeight, onUpdate, onUpdateContextLine, sectionRef }) {
+  const style = { minHeight: sectionHeight + 'px', height: sectionHeight + 'px' };
+  if (section.type === 'gap') return <div className="pane-gap" style={style}>{side === 'result' ? '… ' + section.count + ' 行未变更内容已折叠' : ''}</div>;
   const left = section.left || [];
   const right = section.right || [];
   const result = section.result || [];
   const rowCount = Math.max(left.length, right.length, result.length, 1);
+  if (section.type === 'context') {
+    return <div className="pane-context" style={style}>{Array.from({ length: rowCount }, (_, lineIndex) => {
+      if (side === 'left') return <CodeLine key={lineIndex} line={left[lineIndex]} />;
+      if (side === 'right') return <CodeLine key={lineIndex} line={right[lineIndex]} />;
+      return <EditableResultLine key={lineIndex} line={result[lineIndex]} onChange={value => onUpdateContextLine(index, lineIndex, value)} />;
+    })}</div>;
+  }
+  const isConflict = section.type === 'conflict';
+  if (side === 'left') return <div ref={sectionRef} className={'pane-change-source left-source' + (isConflict ? ' is-conflict' : '')} style={style}>{Array.from({ length: rowCount }, (_, lineIndex) => <CodeLine key={lineIndex} line={left[lineIndex]} tone="left" compareText={result[lineIndex]?.text} />)}</div>;
+  if (side === 'right') return <div className={'pane-change-source right-source' + (isConflict ? ' is-conflict' : '')} style={style}>{Array.from({ length: rowCount }, (_, lineIndex) => <CodeLine key={lineIndex} line={right[lineIndex]} tone="right" compareText={result[lineIndex]?.text} />)}</div>;
   const resultValue = result.map(line => line.text).join('\n');
-  return <div ref={sectionRef} className={'merge-change-block ' + (section.type === 'conflict' ? 'is-conflict' : '')}>
-    <div className="merge-block-source">{Array.from({ length: rowCount }, (_, lineIndex) => <CodeLine key={lineIndex} line={left[lineIndex]} tone="left" />)}</div>
-    <div className="merge-result-block">
-      <div className="merge-editor">
-        <div className="merge-editor-gutter">{Array.from({ length: Math.max(result.length, 1) }, (_, lineIndex) => <span key={lineIndex}>{resultStart + lineIndex}</span>)}</div>
-        <textarea aria-label={'编辑第 ' + resultStart + ' 行附近的合并结果'} rows={Math.max(result.length, 1)} value={resultValue} onChange={event => onUpdate(index, event.target.value)} spellCheck="false" />
-      </div>
-      <div className="merge-block-actions">{left.length ? <button type="button" title="使用左侧" aria-label="使用左侧" onClick={() => onUpdate(index, left.map(line => line.text).join('\n'))}>←</button> : <span />}{right.length ? <button type="button" title="使用右侧" aria-label="使用右侧" onClick={() => onUpdate(index, right.map(line => line.text).join('\n'))}>→</button> : <span />}</div>
+  return <div ref={sectionRef} className={'pane-change-result ' + (isConflict ? 'is-conflict' : '')} style={style}>
+    <div className="merge-editor">
+      <div className="merge-editor-gutter">{Array.from({ length: rowCount }, (_, lineIndex) => <span key={lineIndex}>{result[lineIndex]?.number || resultStart + lineIndex}</span>)}</div>
+      <textarea aria-label={'编辑第 ' + resultStart + ' 行附近的合并结果'} rows={Math.max(result.length, 1)} value={resultValue} onChange={event => onUpdate(index, event.target.value)} spellCheck="false" />
     </div>
-    <div className="merge-block-source">{Array.from({ length: rowCount }, (_, lineIndex) => <CodeLine key={lineIndex} line={right[lineIndex]} tone="right" />)}</div>
+    <div className="merge-block-actions">{left.length ? <button type="button" title="使用左侧" aria-label="使用左侧" onClick={() => onUpdate(index, left.map(line => line.text).join('\n'))}>←</button> : <span />}{right.length ? <button type="button" title="使用右侧" aria-label="使用右侧" onClick={() => onUpdate(index, right.map(line => line.text).join('\n'))}>→</button> : <span />}</div>
   </div>;
 }
 
-function CodeLine({ line, tone = '', center = false }) {
-  return <div className={'merge-code-line ' + tone + (center ? ' center-line' : '')}><span className="merge-line-number">{line?.number ?? ''}</span><span className="merge-line-marker">{tone === 'left' && line ? '−' : tone === 'right' && line ? '+' : ''}</span><code>{line?.text ?? ''}</code></div>;
+function inlineDiffParts(text, compareText) {
+  if (!compareText || text === compareText) return [{ text, changed: false }];
+  let prefix = 0;
+  while (prefix < text.length && prefix < compareText.length && text[prefix] === compareText[prefix]) prefix += 1;
+  let suffix = 0;
+  while (suffix < text.length - prefix && suffix < compareText.length - prefix && text[text.length - 1 - suffix] === compareText[compareText.length - 1 - suffix]) suffix += 1;
+  const changedEnd = text.length - suffix;
+  return [
+    { text: text.slice(0, prefix), changed: false },
+    { text: text.slice(prefix, changedEnd), changed: true },
+    { text: text.slice(changedEnd), changed: false },
+  ].filter(part => part.text);
+}
+
+function CodeLine({ line, tone = '', center = false, compareText }) {
+  const text = line?.text ?? '';
+  return <div className={'merge-code-line ' + tone + (center ? ' center-line' : '')}><span className="merge-line-number">{line?.number ?? ''}</span><span className="merge-line-marker">{tone === 'left' && line ? '−' : tone === 'right' && line ? '+' : ''}</span><code>{inlineDiffParts(text, compareText).map((part, index) => part.changed ? <mark key={index}>{part.text}</mark> : <span key={index}>{part.text}</span>)}</code></div>;
+}
+
+function EditableResultLine({ line, onChange }) {
+  return <div className="merge-code-line center-line editable-result-line"><span className="merge-line-number">{line?.number ?? ''}</span><span className="merge-line-marker" /><textarea aria-label={'编辑第 ' + (line?.number || '') + ' 行'} rows={1} value={line?.text ?? ''} onChange={event => onChange(event.target.value)} spellCheck="false" /></div>;
 }
 
 function FileTree({ nodes, selectedPath, reviewed, onSelect }) { return <div className="file-tree">{nodes.map(node => <FileTreeNode key={node.type + '-' + node.path} node={node} level={0} selectedPath={selectedPath} reviewed={reviewed} onSelect={onSelect} />)}</div>; }

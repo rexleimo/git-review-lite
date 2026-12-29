@@ -159,7 +159,7 @@ function makeContextSection(leftLines, rightLines, leftStart, rightStart) {
     const rightText = rightLines[index] ?? leftLines[index] ?? '';
     left.push(sourceLine(leftText, leftLines[index] === undefined ? '' : leftStart + index));
     right.push(sourceLine(rightText, rightLines[index] === undefined ? '' : rightStart + index));
-    result.push(sourceLine(rightText, ''));
+    result.push(sourceLine(rightText, rightLines[index] === undefined ? '' : rightStart + index));
   }
   return { type: 'context', left, right, result };
 }
@@ -252,7 +252,7 @@ function parseConflictSections(content) {
         type: 'context',
         left: context.map(line => sourceLine(line.text, line.leftNumber)),
         right: context.map(line => sourceLine(line.text, line.rightNumber)),
-        result: context.map(line => sourceLine(line.text, '')),
+        result: context.map(line => sourceLine(line.text, line.rightNumber)),
       });
       context = [];
     }
@@ -292,6 +292,87 @@ function parseConflictSections(content) {
   return foundConflict ? sections : null;
 }
 
+function parseConflictMetadata(content) {
+  const lines = splitFileLines(content);
+  const conflicts = [];
+  const resolved = [];
+  let conflict = null;
+  for (const line of lines) {
+    if (line.startsWith('<<<<<<<')) {
+      conflict = { left: [], right: [], side: 'left' };
+      continue;
+    }
+    if (conflict && line.startsWith('=======')) {
+      conflict.side = 'right';
+      continue;
+    }
+    if (conflict && line.startsWith('>>>>>>>')) {
+      conflicts.push({ left: conflict.left.slice(), right: conflict.right.slice() });
+      resolved.push(...conflict.left);
+      conflict = null;
+      continue;
+    }
+    if (conflict) conflict[conflict.side].push(line);
+    else resolved.push(line);
+  }
+  return { conflicts, resolved };
+}
+
+function lineTexts(lines) {
+  return (lines || []).map(line => typeof line === 'string' ? line : line.text);
+}
+
+function sameLineTexts(lines, texts) {
+  const actual = lineTexts(lines);
+  return actual.length === texts.length && actual.every((line, index) => line === texts[index]);
+}
+
+function buildConflictMergeSections(leftText, rightText, currentText) {
+  const sections = buildMergeSections(leftText, rightText);
+  const metadata = parseConflictMetadata(currentText);
+  let conflictCursor = 0;
+  for (const section of sections) {
+    if (section.type !== 'change') continue;
+    const pairIndex = metadata.conflicts.findIndex((pair, index) => index >= conflictCursor && sameLineTexts(section.left, pair.left) && sameLineTexts(section.right, pair.right));
+    if (pairIndex < 0) continue;
+    section.type = 'conflict';
+    section.result = section.left.map(line => sourceLine(line.text, ''));
+    conflictCursor = pairIndex + 1;
+  }
+
+  let currentCursor = 0;
+  for (const section of sections) {
+    if (section.type === 'gap') {
+      currentCursor += section.result?.length || section.count || 0;
+      continue;
+    }
+    if (section.type === 'conflict') {
+      currentCursor += section.result?.length || 0;
+      continue;
+    }
+    if (section.type === 'context') {
+      const count = Math.max(section.left?.length || 0, section.right?.length || 0);
+      const currentLines = metadata.resolved.slice(currentCursor, currentCursor + count);
+      if (currentLines.length === count) section.result = currentLines.map((text, index) => sourceLine(text, section.result?.[index]?.number || ''));
+      currentCursor += count;
+      continue;
+    }
+    const left = section.left || [];
+    const right = section.right || [];
+    const leftTexts = lineTexts(left);
+    const rightTexts = lineTexts(right);
+    const leftMatch = sameLineTexts(metadata.resolved.slice(currentCursor, currentCursor + leftTexts.length), leftTexts);
+    const rightMatch = sameLineTexts(metadata.resolved.slice(currentCursor, currentCursor + rightTexts.length), rightTexts);
+    if (leftMatch && !rightMatch) {
+      section.result = left.map(line => sourceLine(line.text, ''));
+    } else if (rightMatch) {
+      section.result = right.map(line => sourceLine(line.text, ''));
+    }
+    currentCursor += section.result?.length || 0;
+  }
+  return sections;
+}
+
 function flattenSections(sections, endsWithNewline) {
   const lines = [];
   for (const section of sections || []) {
@@ -308,7 +389,7 @@ function mergeModel(filePath) {
   const conflict = Boolean(status?.status?.includes('U')) || current.includes('<<<<<<<');
   const left = conflict ? readGitBlob(`:2:${filePath}`) : readGitBlob(`HEAD:${filePath}`);
   const right = conflict ? readGitBlob(`:3:${filePath}`) : current;
-  const sections = conflict ? (parseConflictSections(current) || buildMergeSections(left, right)) : buildMergeSections(left, right);
+  const sections = conflict ? buildConflictMergeSections(left, right, current) : buildMergeSections(left, right);
   const endsWithNewline = current.endsWith('\n') || left.endsWith('\n') || right.endsWith('\n');
   const result = flattenSections(sections, endsWithNewline);
   return {
