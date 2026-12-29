@@ -11,7 +11,7 @@ function toRawMediaUrl(filePath) {
 contextBridge.exposeInMainWorld('gitReview', {
   repository: () => ipcRenderer.invoke('repository'),
   chooseRepository: () => ipcRenderer.invoke('choose-repository'),
-  commits: (limit = 20) => ipcRenderer.invoke('commits', limit),
+  commits: (limit = 20, options = {}) => ipcRenderer.invoke('commits', limit, options),
   changes: (scope = { mode: 'working' }) => ipcRenderer.invoke('changes', scope),
   fileDiff: (filePath, scope = { mode: 'working' }) => ipcRenderer.invoke('file-diff', { filePath, scope }),
   repoFiles: () => ipcRenderer.invoke('repo-files'),

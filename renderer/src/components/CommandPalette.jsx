@@ -9,6 +9,8 @@ const SHORTCUT_ITEMS = [
   { key: 'Shift+F7 / Alt + ↑', desc: '跳转到上一处变更' },
   { key: 'Alt + ← / →', desc: '切换上/下一个文件' },
   { key: 'R', desc: '标记当前文件为已审/未审' },
+  { key: 'Ctrl/Cmd + Shift + A', desc: '打开 Codex Review Triage 队列' },
+  { key: 'C', desc: '在 Diff 中快速标注当前变更块' },
   { key: 'Ctrl/Cmd + Z', desc: '撤销上一次三栏选块操作' },
 ];
 
@@ -29,6 +31,9 @@ export function CommandPalette({
   onRefresh,
   onStageAll,
   onToggleSidebar,
+  onOpenTriage,
+  onRefreshCodex,
+  onAnnotateCurrentFile,
 }) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -94,6 +99,36 @@ export function CommandPalette({
       hint: 'Fetch / Refresh',
       run: () => onRefresh?.(),
     });
+    if (onOpenTriage) {
+      out.push({
+        id: 'act-open-triage',
+        group: '快捷动作',
+        title: '打开 Codex Review Triage 队列 (Ctrl+Shift+A)',
+        hint: 'Codex Triage',
+        search: 'codex triage review queue 标注 队列',
+        run: () => onOpenTriage(),
+      });
+    }
+    if (onRefreshCodex) {
+      out.push({
+        id: 'act-refresh-codex',
+        group: '快捷动作',
+        title: '刷新 Codex 状态',
+        hint: 'Codex CLI',
+        search: 'codex status refresh 刷新 状态',
+        run: () => onRefreshCodex(),
+      });
+    }
+    if (onAnnotateCurrentFile) {
+      out.push({
+        id: 'act-annotate-file',
+        group: '快捷动作',
+        title: '标注当前文件',
+        hint: 'Add Triage',
+        search: 'annotate triage 标注 标签 当前文件',
+        run: () => onAnnotateCurrentFile(),
+      });
+    }
     if (changes.length > 0 && onStageAll) {
       out.push({
         id: 'act-stage-all',
@@ -183,8 +218,11 @@ export function CommandPalette({
   }, [
     branches,
     changes,
+    onAnnotateCurrentFile,
     onCheckoutBranch,
+    onOpenTriage,
     onRefresh,
+    onRefreshCodex,
     onSelectFile,
     onStageAll,
     onSwitchRepo,

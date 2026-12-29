@@ -6,12 +6,143 @@ import { Input } from 'wild-ui/components/input';
 import { Checkbox, Segmented } from 'wild-ui/components/selection';
 import { Badge, Card, CardContent, CardHeader, CardTitle } from 'wild-ui/components/surfaces';
 import { Textarea } from 'wild-ui/components/textarea';
+import { buildCommitGraph, GRAPH_LANE_COLORS } from '../lib/commit-graph.js';
 
 const SIDEBAR_TAB_OPTIONS = [
   { value: 'changes', label: '变更' },
   { value: 'history', label: '历史' },
   { value: 'files', label: '文件' },
 ];
+
+const HISTORY_SCOPE_OPTIONS = [
+  { value: 'all', label: '全部分支' },
+  { value: 'current', label: '当前分支' },
+];
+
+const REF_KIND_PRIORITY = {
+  head: 0,
+  local: 1,
+  tag: 2,
+  remote: 3,
+};
+
+function sortCommitRefs(refs) {
+  if (!Array.isArray(refs) || refs.length === 0) return [];
+  return [...refs].sort(
+    (a, b) => (REF_KIND_PRIORITY[a?.kind] ?? 9) - (REF_KIND_PRIORITY[b?.kind] ?? 9)
+  );
+}
+
+const GRAPH_LANE_STEP = 13;
+const GRAPH_PAD_X = 9;
+const GRAPH_MAX_DISPLAY_COLS = 6;
+const GRAPH_VIEW_H = 48;
+
+function laneCenterX(col, displayCols) {
+  const clamped = Math.max(0, Math.min(col, displayCols - 1));
+  return GRAPH_PAD_X + clamped * GRAPH_LANE_STEP;
+}
+
+function CommitGraphRail({ row, displayCols, railWidth }) {
+  const cx = laneCenterX(row.col, displayCols);
+  const nodeColor = GRAPH_LANE_COLORS[row.colorIndex % GRAPH_LANE_COLORS.length];
+
+  return (
+    <span
+      className="history-graph-rail"
+      style={{ width: `${railWidth}px`, flexBasis: `${railWidth}px` }}
+      aria-hidden="true"
+    >
+      <svg
+        className="history-graph-svg"
+        width={railWidth}
+        height="100%"
+        viewBox={`0 0 ${railWidth} ${GRAPH_VIEW_H}`}
+        preserveAspectRatio="none"
+      >
+        {row.passThrough.map(lane => {
+          const x = laneCenterX(lane.col, displayCols);
+          const color = GRAPH_LANE_COLORS[lane.colorIndex % GRAPH_LANE_COLORS.length];
+          return (
+            <line
+              key={`pt-${lane.col}`}
+              x1={x}
+              y1={0}
+              x2={x}
+              y2={GRAPH_VIEW_H}
+              stroke={color}
+              strokeWidth="2"
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
+
+        {row.hasIncomingTop ? (
+          <line
+            x1={cx}
+            y1={0}
+            x2={cx}
+            y2={GRAPH_VIEW_H / 2}
+            stroke={nodeColor}
+            strokeWidth="2"
+            vectorEffect="non-scaling-stroke"
+          />
+        ) : null}
+
+        {row.hasOutgoingBottom ? (
+          <line
+            x1={cx}
+            y1={GRAPH_VIEW_H / 2}
+            x2={cx}
+            y2={GRAPH_VIEW_H}
+            stroke={nodeColor}
+            strokeWidth="2"
+            vectorEffect="non-scaling-stroke"
+          />
+        ) : null}
+
+        {row.incomingMerges.map((edge, idx) => {
+          const x1 = laneCenterX(edge.fromCol, displayCols);
+          const color = GRAPH_LANE_COLORS[edge.colorIndex % GRAPH_LANE_COLORS.length];
+          return (
+            <path
+              key={`in-${edge.fromCol}-${idx}`}
+              d={`M ${x1} 0 C ${x1} 14, ${cx} 10, ${cx} ${GRAPH_VIEW_H / 2}`}
+              fill="none"
+              stroke={color}
+              strokeWidth="2"
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
+
+        {row.outgoingEdges.map((edge, idx) => {
+          const x2 = laneCenterX(edge.toCol, displayCols);
+          const color = GRAPH_LANE_COLORS[edge.colorIndex % GRAPH_LANE_COLORS.length];
+          return (
+            <path
+              key={`out-${edge.toCol}-${idx}`}
+              d={`M ${cx} ${GRAPH_VIEW_H / 2} C ${cx} 36, ${x2} 34, ${x2} ${GRAPH_VIEW_H}`}
+              fill="none"
+              stroke={color}
+              strokeWidth="2"
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
+      </svg>
+
+      <span
+        className={
+          'history-graph-dot' +
+          (row.isMerge ? ' is-merge' : '') +
+          (row.isHead ? ' is-head' : '')
+        }
+        style={{ left: `${cx}px`, '--lane-color': nodeColor }}
+      />
+    </span>
+  );
+}
 
 const FILE_TYPE_OPTIONS = [
   { value: 'all', label: '全部' },
@@ -190,6 +321,7 @@ function WorkingFileRow({
   selected,
   isReviewed,
   hasNote,
+  annotationCount = 0,
   busy,
   onSelect,
   onStage,
@@ -232,6 +364,11 @@ function WorkingFileRow({
         <span className="file-meta">
           {isConflict ? (
             <Badge tone="danger" className="file-conflict-badge">冲突</Badge>
+          ) : null}
+          {annotationCount > 0 ? (
+            <span className="tree-triage-badge" title={`${annotationCount} 条待处理标注`}>
+              🏷 {annotationCount}
+            </span>
           ) : null}
           {hasNote ? <span className="file-note-dot" title="有备注" aria-label="有备注" /> : null}
           {!isConflict && !change.binary ? (
@@ -309,6 +446,7 @@ function WorkingTreeNode({
   selectedScopeMode,
   reviewed,
   notedPaths,
+  annotationCounts,
   busy,
   onSelect,
   onStage,
@@ -384,6 +522,7 @@ function WorkingTreeNode({
                 selectedScopeMode={selectedScopeMode}
                 reviewed={reviewed}
                 notedPaths={notedPaths}
+                annotationCounts={annotationCounts}
                 busy={busy}
                 onSelect={onSelect}
                 onStage={onStage}
@@ -418,6 +557,7 @@ function WorkingTreeNode({
       selected={selected}
       isReviewed={reviewed.has(item.path)}
       hasNote={notedPaths?.has(item.path)}
+      annotationCount={annotationCounts?.get(item.path) || 0}
       busy={busy}
       onSelect={() => onSelect(item.path, { mode: targetMode })}
       onStage={isStaged ? undefined : onStage}
@@ -427,7 +567,7 @@ function WorkingTreeNode({
   );
 }
 
-function CommitFileRow({ change, level = 0, showDir = true, selected, onSelect }) {
+function CommitFileRow({ change, level = 0, showDir = true, selected, annotationCount = 0, onSelect }) {
   const code = normalizeStatus(change.status, Boolean(change.conflict));
   const { dir, name } = splitFilePath(change.path);
   return (
@@ -450,6 +590,11 @@ function CommitFileRow({ change, level = 0, showDir = true, selected, onSelect }
         {showDir && dir ? <span className="file-dir">{dir}</span> : null}
       </span>
       <span className="file-meta">
+        {annotationCount > 0 ? (
+          <span className="tree-triage-badge" title={`${annotationCount} 条待处理标注`}>
+            🏷 {annotationCount}
+          </span>
+        ) : null}
         {change.binary ? (
           <span className="file-stat-bin">BIN</span>
         ) : (
@@ -471,6 +616,7 @@ function CommitTreeNode({
   commitHash,
   selectedPath,
   selectedScopeMode,
+  annotationCounts,
   onSelect,
 }) {
   if (node.type === 'folder') {
@@ -503,6 +649,7 @@ function CommitTreeNode({
                 commitHash={commitHash}
                 selectedPath={selectedPath}
                 selectedScopeMode={selectedScopeMode}
+                annotationCounts={annotationCounts}
                 onSelect={onSelect}
               />
             ))
@@ -518,6 +665,7 @@ function CommitTreeNode({
       level={level}
       showDir={false}
       selected={selectedScopeMode === 'commit' && selectedPath === fileChange.path}
+      annotationCount={annotationCounts?.get(fileChange.path) || 0}
       onSelect={() =>
         onSelect(fileChange.path, {
           mode: 'commit',
@@ -535,6 +683,7 @@ function RepoFileRow({
   selected,
   change,
   hasNote,
+  annotationCount = 0,
   isReviewed,
   onSelect,
 }) {
@@ -568,6 +717,11 @@ function RepoFileRow({
         <span className="file-name">{label}</span>
       </span>
       <span className="file-meta">
+        {annotationCount > 0 ? (
+          <span className="tree-triage-badge" title={`${annotationCount} 条待处理标注`}>
+            🏷 {annotationCount}
+          </span>
+        ) : null}
         {hasNote ? <span className="file-note-dot" title="有备注" aria-label="有备注" /> : null}
         {change ? (
           <span
@@ -593,6 +747,7 @@ function RepoTreeNode({
   changesByPath,
   reviewed,
   notedPaths,
+  annotationCounts,
   onSelect,
 }) {
   if (node.type === 'folder') {
@@ -626,6 +781,7 @@ function RepoTreeNode({
                 changesByPath={changesByPath}
                 reviewed={reviewed}
                 notedPaths={notedPaths}
+                annotationCounts={annotationCounts}
                 onSelect={onSelect}
               />
             ))
@@ -642,6 +798,7 @@ function RepoTreeNode({
       selected={node.file.path === selectedPath}
       change={changesByPath?.get(node.file.path) || null}
       hasNote={notedPaths?.has(node.file.path)}
+      annotationCount={annotationCounts?.get(node.file.path) || 0}
       isReviewed={reviewed.has(node.file.path)}
       onSelect={onSelect}
     />
@@ -653,6 +810,8 @@ export function FileTreePanel({
   onSidebarTabChange,
   workingGroups = { staged: [], unstaged: [] },
   commits = [],
+  historyAllBranches = true,
+  onHistoryAllBranchesChange,
   selectedCommitHash = '',
   selectedCommitFiles = [],
   selectedCommitLoading = false,
@@ -676,6 +835,7 @@ export function FileTreePanel({
   selectedScopeMode = 'working',
   reviewed,
   notedPaths,
+  annotationCounts,
   repo,
   onSelect,
   onCollapse,
@@ -869,6 +1029,10 @@ export function FileTreePanel({
   const isHistoryTab = activeTab === 'history';
   const isFilesTab = activeTab === 'files';
 
+  const commitGraph = useMemo(() => buildCommitGraph(commits), [commits]);
+  const graphDisplayCols = Math.min(Math.max(commitGraph.maxCols, 1), GRAPH_MAX_DISPLAY_COLS);
+  const graphRailWidth = GRAPH_PAD_X * 2 + (graphDisplayCols - 1) * GRAPH_LANE_STEP;
+
   const headerTitle = isHistoryTab ? '提交历史' : isFilesTab ? '仓库文件' : '变更工作区';
   const headerBadge = isHistoryTab ? commits.length : isFilesTab ? repoFiles.length : workingTotal;
 
@@ -942,6 +1106,21 @@ export function FileTreePanel({
                   {changesViewMode === 'tree' ? '树' : '列'}
                 </Button>
               </div>
+            </div>
+          ) : null}
+
+          {isHistoryTab ? (
+            <div className="panel-controls history-scope-bar">
+              <Segmented
+                label="历史分支范围"
+                options={HISTORY_SCOPE_OPTIONS}
+                value={historyAllBranches ? 'all' : 'current'}
+                onValueChange={val => onHistoryAllBranchesChange?.(val === 'all')}
+                className="history-scope-segmented"
+              />
+              <span className="history-scope-meta">
+                {commits.length} 条 · {commitGraph.maxCols} 轨
+              </span>
             </div>
           ) : null}
 
@@ -1034,6 +1213,7 @@ export function FileTreePanel({
                             selectedScopeMode={selectedScopeMode}
                             reviewed={reviewed}
                             notedPaths={notedPaths}
+                            annotationCounts={annotationCounts}
                             busy={gitBusy}
                             onSelect={onSelect}
                             onUnstage={onUnstageFile}
@@ -1050,6 +1230,7 @@ export function FileTreePanel({
                             selected={selectedPath === item.path && selectedScopeMode === 'staged'}
                             isReviewed={reviewed.has(item.path)}
                             hasNote={notedPaths?.has(item.path)}
+                            annotationCount={annotationCounts?.get(item.path) || 0}
                             busy={gitBusy}
                             onSelect={() => onSelect(item.path, { mode: 'staged' })}
                             onUnstage={onUnstageFile}
@@ -1106,6 +1287,7 @@ export function FileTreePanel({
                             selectedScopeMode={selectedScopeMode}
                             reviewed={reviewed}
                             notedPaths={notedPaths}
+                            annotationCounts={annotationCounts}
                             busy={gitBusy}
                             onSelect={onSelect}
                             onStage={onStageFile}
@@ -1128,6 +1310,7 @@ export function FileTreePanel({
                               }
                               isReviewed={reviewed.has(item.path)}
                               hasNote={notedPaths?.has(item.path)}
+                              annotationCount={annotationCounts?.get(item.path) || 0}
                               busy={gitBusy}
                               onSelect={() => onSelect(item.path, { mode: targetMode })}
                               onStage={onStageFile}
@@ -1151,11 +1334,15 @@ export function FileTreePanel({
               />
             ) : (
               <div className="history-list" role="list" aria-label="提交历史列表">
-                {commits.map(commit => {
+                {commits.map((commit, index) => {
                   const isSelected = selectedCommitHash === commit.hash;
                   const shortHash = commit.shortHash || String(commit.hash || '').slice(0, 7);
                   const author = commit.author || commit.authorName || '';
                   const relDate = formatRelativeDate(commit);
+                  const graphRow = commitGraph.rows[index];
+                  const sortedRefs = sortCommitRefs(commit.refs);
+                  const visibleRefs = sortedRefs.slice(0, 2);
+                  const hiddenRefCount = Math.max(0, sortedRefs.length - visibleRefs.length);
                   return (
                     <div
                       key={commit.hash}
@@ -1163,17 +1350,47 @@ export function FileTreePanel({
                     >
                       <button
                         type="button"
-                        className="history-commit-btn"
+                        className="history-commit-btn history-commit-row"
                         onClick={() => onSelectCommit?.(commit)}
                         aria-current={isSelected ? 'true' : undefined}
                       >
-                        <span className="history-commit-subject">
-                          {commit.subject || '(无提交说明)'}
-                        </span>
-                        <span className="history-commit-meta">
-                          <span className="history-commit-hash">{shortHash}</span>
-                          {author ? <span className="history-commit-author">{author}</span> : null}
-                          {relDate ? <span className="history-commit-date">{relDate}</span> : null}
+                        {graphRow ? (
+                          <CommitGraphRail
+                            row={graphRow}
+                            displayCols={graphDisplayCols}
+                            railWidth={graphRailWidth}
+                          />
+                        ) : null}
+                        <span className="history-commit-body">
+                          {visibleRefs.length > 0 ? (
+                            <span className="history-ref-row">
+                              {visibleRefs.map(ref => (
+                                <span
+                                  key={`${ref.kind}-${ref.name}`}
+                                  className={`history-ref-pill is-${ref.kind}`}
+                                  title={ref.name}
+                                >
+                                  {ref.kind === 'head' ? `HEAD → ${ref.name}` : ref.name}
+                                </span>
+                              ))}
+                              {hiddenRefCount > 0 ? (
+                                <span
+                                  className="history-ref-pill is-more"
+                                  title={sortedRefs.slice(2).map(r => r.name).join(', ')}
+                                >
+                                  +{hiddenRefCount}
+                                </span>
+                              ) : null}
+                            </span>
+                          ) : null}
+                          <span className="history-commit-subject">
+                            {commit.subject || '(无提交说明)'}
+                          </span>
+                          <span className="history-commit-meta">
+                            <span className="history-commit-hash">{shortHash}</span>
+                            {author ? <span className="history-commit-author">{author}</span> : null}
+                            {relDate ? <span className="history-commit-date">{relDate}</span> : null}
+                          </span>
                         </span>
                       </button>
 
@@ -1216,6 +1433,7 @@ export function FileTreePanel({
                                   commitHash={commit.hash}
                                   selectedPath={selectedPath}
                                   selectedScopeMode={selectedScopeMode}
+                                  annotationCounts={annotationCounts}
                                   onSelect={onSelect}
                                 />
                               ))
@@ -1268,6 +1486,7 @@ export function FileTreePanel({
                   changesByPath={effectiveChangesMap}
                   reviewed={reviewed}
                   notedPaths={notedPaths}
+                  annotationCounts={annotationCounts}
                   onSelect={onSelect}
                 />
               ))}

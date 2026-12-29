@@ -2,67 +2,85 @@
 
 Official Website: https://git.rexai.top
 
-GitReviewLite is a lightweight, strictly **read-only**, cross-platform desktop Git change reviewer powered by Electron, React, and **Wild UI** (`recipe="product"`, `wildness="wild"` — Classic Neo-Brutalism / Quaily Wild).
+**Code editors write code. GitReviewLite is a dedicated, AI-era Git review desk.**
 
-Open a local repository, switch across **Working Tree**, **Staged**, **Unstaged**, or any recent **Commit**, scan changed files in a collapsible file tree, and inspect differences in a **JetBrains IntelliJ IDEA-style** 3-column (`左侧` | `最终版本` | `右侧`), side-by-side, or unified diff viewer without ever modifying repository files.
+Built with Electron, React, and **Wild UI** (`recipe="product"`, `wildness="wild"` — Classic Neo-Brutalism), GitReviewLite pairs a **JetBrains IntelliJ IDEA-style 3-column diff workbench** (`左侧` | `最终版本` | `右侧`) with a **GitHub Desktop-paced Git workflow**, **graphical Commit Graph**, and an **all-artifact read-only previewer** — without turning into another bloated code editor.
 
-## Features
+## Why GitReviewLite?
 
-- **Strictly read-only**: Runs local `git` with `GIT_OPTIONAL_LOCKS=0` and `-c core.quotepath=false`. Zero file writes and no mutations to your repository or index.
-- **Cross-platform Git integration**: Uses `git` from `PATH` with `/usr/bin/git` fallback on macOS; native window chrome adapts per OS (`hiddenInset` on macOS).
-- **Real Git conflict detection**: Automatically detects unmerged index statuses (`UU`, `AA`, `DD`, `AU`, `UA`, `DU`, `UD`) and conflict markers (`<<<<<<<` / `=======` / `>>>>>>>`, including diff3 `|||||||` bases) in Working Tree mode, reading `:1:` (common ancestor), `:2:` (ours), and `:3:` (theirs) read-only index stages.
-- **IDEA-style Diff & 3-Column Review Viewer**:
-  - **3-column default mode (`左侧` / `最终版本` / `右侧`)**: Pixel-locked dual SVG curved gutter bridges with `»` / `«` / `×` block selection arrows (`Shift+Click` to keep both sides), live read-only `最终版本` preview with recalculated line numbers, undo/redo (`Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z`), reset/batch apply, per-file decision persistence in `localStorage`, and 1-click **copy final result**
-  - **Side-by-side view (`双栏`)**: Synchronized scroll panes with pixel-locked SVG curved gutter bridges
-  - **Unified view (`统一`)**: Dual line numbers with intraline highlights
-  - Word/token-level intraline highlights
-  - 4 whitespace comparison modes (`none`, `trim`, `ignore-all`, `ignore-blank`)
-  - Collapsible unchanged fragments, inline find (`Ctrl/Cmd+F`), keyboard navigation (`F7` / `Shift+F7`, `Alt+↑/↓`), and overview ruler
-- **Wild UI Classic Neo-Brutalism Shell**:
-  - Crisp light default theme (white paper `#FFFFFF`, newsprint recess `#F4F3EE`, `2px` `#111111` ink frames, hard offset shadows, `#FFD43B` brand yellow) with 1-click dark theme toggle
-  - Persistent collapsible file tree with review progress bar, status badges, search, and flat/tree toggle
-  - Local-only per-file review markers and notes drawer stored in `localStorage`
+| Dimension | GitReviewLite (`v0.5.0`) | IDEs & Code Editors | Terminal & AI Chat |
+| --- | --- | --- | --- |
+| **Core Focus** | Pure review desk (zero accidental edits) | Full editing, indexing & LSP | Text scrolling & chat snippets |
+| **Diff Craft** | Default 3-column curved ribbons, bidirectional `»` / `«` / `×` & undo stack | Mostly side-by-side or unified diff | Plain line-by-line output |
+| **Artifact Review** | Video, audio, images, SVG, Markdown/Mermaid, CSV/JSON/YAML, **SQLite**, PDF, Hex | Requires multiple third-party plugins | No visual preview |
+| **History & Branches** | Color-coded **Commit Graph**, branch/tag badges, per-commit tree, Worktree switcher | Scattered menus or extra windows | ASCII logs & manual `cd` |
+| **Review Tracking** | Built-in reviewed/unreviewed checklist, progress bar & local file notes | None by default | None |
+
+## Key Capabilities
+
+- **IDEA-Style 3-Column Diff & 4-Color Semantics**
+  - **3-column default (`左侧` / `最终版本` / `右侧`)**: Pixel-locked dual SVG curved gutter bridges, `»` / `«` / `×` adoption arrows (`Shift+Click` to keep both sides), hover range highlights, recalculated final line numbers, undo/redo (`Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z`), per-file decision persistence, and 1-click copy.
+  - **Side-by-side (`双栏`) & Unified (`统一`)** modes, word/token intraline highlights, 4 whitespace modes, collapsible unchanged blocks, inline find (`Ctrl/Cmd+F`), keyboard diff jump (`F7` / `Shift+F7`, `Alt+↑/↓`), and overview ruler.
+  - **Strict 4-color discipline**: Blue (modified), Green (added), Gray (deleted), Red (reserved strictly for real 3-way merge conflicts `UU`/`AA`/`DD`/etc. and conflict markers).
+- **Graphical Commit Graph & History Tree**
+  - Deterministic `--topo-order` SVG lane graph in the **历史** tab with circular node markers (solid commit, hollow ring merge, yellow-ring `HEAD`), branch/tag pills, and **全部分支 / 当前分支** scope toggle.
+  - Expanding any commit shows its changed-file directory tree plus 1-click **回滚 (Revert)** and **建分支 (Create Branch)** actions.
+- **Single-Hunk Staging & Everyday Git Workflow**
+  - Tree-structured **已暂存 (Staged)** and **未暂存 (Unstaged)** groups with folder-level batch stage/unstage.
+  - **Single-hunk staging / unstaging** (`+ 暂存此块` / `− 撤回此块`), including automatic Windows CRLF line-ending alignment for `git apply --cached --unidiff-zero`.
+  - Bottom commit box, undo last commit (soft reset), branch switch/create, fetch/pull/push with ahead/behind counters.
+- **Inline Git Blame & Commit Popover**
+  - Toggle `Blame` directly in the diff toolbar to inspect grouped commit ownership per line, open a commit detail card, and jump straight to that commit's 3-column diff.
+- **Multi-Repo & Git Worktree Switcher (`WT N`)**
+  - Switch seamlessly between recent local repositories (persisted, up to 10) and parallel Git Worktrees from the top bar.
+- **Global Command Palette (`Ctrl/Cmd + K`)**
+  - Filter files, branches, worktrees, recent repositories, quick actions, and keyboard shortcuts from one Wild UI modal.
+- **All-Artifact Read-Only Repository Browser (`文件` tab)**
+  - **Media**: Video & audio with HTTP Range 206 streaming, speed & loop controls; PNG/JPG/WebP zoom with transparency checkerboard; SVG preview + source.
+  - **Docs & Data**: Safe Markdown rendering + theme-aware Mermaid diagrams; CSV/TSV sticky-header tables; JSON/YAML/TOML structured views; zero-dependency **SQLite** (`.db` / `.sqlite` / `.sqlite3` / `.db3`) read-only table pagination & schema viewer via built-in `node:sqlite`.
+  - **Developer Files**: 60+ language read-only syntax highlighting, colored filterable logs, sandboxed HTML preview, PDF viewer, font specimen preview, and binary Hex dump.
+
+## Safety Model
+
+Code, diff, and file browsing (including SQLite inspection) are **strictly read-only**: no cursor editing, no background file watchers mutating files, and no cloud uploads or accounts. Local `git` reads use `GIT_OPTIONAL_LOCKS=0` and `-c core.quotepath=false`. Repository state only changes when you explicitly trigger a Git action (stage/unstage hunk or file, discard, commit, undo, revert, checkout/create branch, pull/push, or apply final 3-column diff result).
 
 ## Development & Verification
 
-Requirements: Git, Node.js, and Bun.
+Requirements: **Git**, **Node.js 24+** (for built-in `node:sqlite`), and **Bun**.
 
 ```sh
 bun install
-bun run check
+bun run check          # syntax checks + unit tests + Vite production build
 bun run build:renderer
-bun run start
+bun run start          # launch Electron desktop app
 ```
 
-For browser preview against a local repository via the read-only Vite dev middleware (`/api/git/*`):
+For browser preview against a local repository via the Vite dev middleware (`/api/git/*`):
 
 ```sh
 bunx vite --config renderer/vite.config.js
 ```
 
-Set `GIT_REVIEW_REPO=/path/to/repo` to inspect a different local Git repository in Vite dev mode.
+Set `GIT_REVIEW_REPO=/path/to/repo` to inspect another local Git repository in Vite dev mode.
 
-## Packaging (macOS)
+## Downloads & Packaging
+
+Prebuilt **macOS (arm64)** and **Windows (x64)** archives with `SHA256SUMS.txt` are built automatically by GitHub Actions on every `v*` tag:
+
+- Latest Release: https://github.com/rexleimo/git-review-lite/releases/latest
+
+Local packaging commands:
 
 ```sh
-bun run package:mac
-open bin/GitReviewLite.app
+bun run package:mac    # outputs macOS app bundle under bin/
+bun run package:win    # outputs Windows build under bin/
 ```
 
-Or use Task:
-
-```sh
-task package
-task run
-```
-
-## Scope
-
-GitReviewLite is a local-first, read-only code review tool. It does not connect to GitHub/GitLab and does not modify or write files in your repository.
+> Note: Release builds are currently unsigned community ZIPs; follow your OS prompt when opening for the first time, or verify integrity with `SHA256SUMS.txt`.
 
 ## Website
 
-The standalone static landing site lives in `website/` and deploys directly to Vercel at `https://git.rexai.top` (configured via root `vercel.json` with empty install/build commands and immutable caching for `/assets/*`).
+The standalone zero-build bilingual (`中文 / EN`) landing site lives in `website/` and deploys directly to Vercel at https://git.rexai.top (configured via root `vercel.json`).
 
 ## License
 

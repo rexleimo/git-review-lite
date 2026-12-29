@@ -11,6 +11,8 @@ const {
   classifyFile,
   parseBlamePorcelain,
   parseWorktreePorcelain,
+  parseCommitDecorations,
+  getCommits,
   readSqliteDatabase,
   stageHunk,
   unstageHunk,
@@ -173,6 +175,61 @@ describe('git-service Winc-inspired capabilities', () => {
       const groups2 = getWorkingGroups(tmpDir);
       assert.equal(groups2.staged.length, 0);
       assert.equal(groups2.unstaged.length, 1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('parses git commit decoration refs accurately', () => {
+    const refs = parseCommitDecorations('HEAD -> main, tag: v0.5.0, origin/HEAD -> origin/main, origin/main, feat/ui');
+    assert.deepEqual(refs, [
+      { name: 'main', kind: 'head', isCurrent: true },
+      { name: 'v0.5.0', kind: 'tag', isCurrent: false },
+      { name: 'origin/main', kind: 'remote', isCurrent: false },
+      { name: 'feat/ui', kind: 'local', isCurrent: false },
+    ]);
+    assert.deepEqual(parseCommitDecorations(''), []);
+  });
+
+  it('returns parent hashes, refs, and isHead for merge commits in getCommits', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'grl-graph-test-'));
+    try {
+      const git = (args) =>
+        execFileSync('git', args, {
+          cwd: tmpDir,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+
+      git(['init', '-b', 'main']);
+      git(['config', 'user.email', 'test@example.com']);
+      git(['config', 'user.name', 'Test User']);
+
+      fs.writeFileSync(path.join(tmpDir, 'base.txt'), 'base\n', 'utf8');
+      git(['add', 'base.txt']);
+      git(['commit', '-m', 'base commit']);
+
+      git(['checkout', '-b', 'feat/branch']);
+      fs.writeFileSync(path.join(tmpDir, 'feat.txt'), 'feat\n', 'utf8');
+      git(['add', 'feat.txt']);
+      git(['commit', '-m', 'feat commit']);
+
+      git(['checkout', 'main']);
+      fs.writeFileSync(path.join(tmpDir, 'main.txt'), 'main\n', 'utf8');
+      git(['add', 'main.txt']);
+      git(['commit', '-m', 'main commit']);
+
+      git(['merge', '--no-ff', 'feat/branch', '-m', 'merge feat']);
+      git(['tag', 'v0.5.0-demo']);
+
+      const commits = getCommits(tmpDir, 20, { all: true });
+      assert.equal(commits.length, 4);
+      const mergeCommit = commits[0];
+      assert.equal(mergeCommit.subject, 'merge feat');
+      assert.equal(mergeCommit.parents.length, 2);
+      assert.equal(mergeCommit.isHead, true);
+      assert.ok(mergeCommit.refs.some((r) => r.kind === 'head' && r.name === 'main'));
+      assert.ok(mergeCommit.refs.some((r) => r.kind === 'tag' && r.name === 'v0.5.0-demo'));
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

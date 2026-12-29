@@ -38,6 +38,13 @@ import {
   normalizeBlockState,
 } from '../lib/diff-engine.js';
 import { gitClient } from '../lib/git-client.js';
+import {
+  TRIAGE_ACTIONS,
+  TRIAGE_SEVERITIES,
+  TRIAGE_TAGS,
+  getSeverityMeta,
+  getTagMeta,
+} from '../lib/review-triage.js';
 import { detectLanguage, tokenizeSyntaxLine } from '../lib/syntax-highlight.js';
 
 const BRIDGE_WIDTH_2WAY = 28;
@@ -545,6 +552,39 @@ function LockIcon() {
   );
 }
 
+function buildCodeExcerpt(lines, idx) {
+  if (!Array.isArray(lines) || lines.length === 0) return '';
+  const start = Math.max(0, idx - 1);
+  const end = Math.min(lines.length - 1, idx + 1);
+  const out = [];
+  for (let i = start; i <= end; i += 1) {
+    const line = lines[i];
+    if (line && typeof line.rawText === 'string') {
+      out.push(line.rawText);
+    }
+  }
+  return out.join('\n');
+}
+
+function buildBlockExcerpt(block, side) {
+  if (!block) return '';
+  const lines = side === 'left' ? block.leftLines : block.rightLines;
+  if (!Array.isArray(lines) || lines.length === 0) return '';
+  return lines
+    .slice(0, 8)
+    .map((l) => l.rawText || '')
+    .join('\n');
+}
+
+function formatQuickLineRange(item) {
+  if (!item) return '';
+  if (item.lineStart == null) return item.filePath || '';
+  if (item.lineEnd != null && item.lineEnd !== item.lineStart) {
+    return `${item.filePath}:L${item.lineStart}-L${item.lineEnd}`;
+  }
+  return `${item.filePath}:L${item.lineStart}`;
+}
+
 export default function IdeaDiffViewer({
   diff = null,
   loading = false,
@@ -572,6 +612,9 @@ export default function IdeaDiffViewer({
   hunkBusy = false,
   onStageHunk,
   onUnstageHunk,
+  annotations = [],
+  onAddAnnotation,
+  onOpenTriage,
 }) {
   // Sticky IDEA viewer preferences — 3-column IDEA viewer is DEFAULT
   const [viewMode, setViewMode] = useState('three-way');
@@ -597,6 +640,11 @@ export default function IdeaDiffViewer({
 
   // Hover target-range preview for IDEA bridge triggers
   const [hoveredAction, setHoveredAction] = useState(null);
+
+  // Quick-Annotate single floating popover state
+  const [quickAnnotate, setQuickAnnotate] = useState(null);
+  const [annotationRulerMarkers, setAnnotationRulerMarkers] = useState([]);
+  const quickAnnotateTextareaRef = useRef(null);
 
   // Per-file 3-column resolution state map & undo/redo stack (versioned v2 key)
   const storageKey = decisionKey || diff?.path || '';
@@ -646,6 +694,136 @@ export default function IdeaDiffViewer({
   const hasBaseText = diff != null && diff.baseText != null;
   const language = useMemo(() => detectLanguage(diff?.path), [diff?.path]);
 
+  // Fast annotation lookup maps keyed by `${side}:${lineNumber}` and by lineNumber
+  const { annotationsBySideLine, annotationsByLine } = useMemo(() => {
+    const bySide = new Map();
+    const byLine = new Map();
+    const list = Array.isArray(annotations) ? annotations : [];
+    const pushMap = (map, key, ann) => {
+      let arr = map.get(key);
+      if (!arr) {
+        arr = [];
+        map.set(key, arr);
+      }
+      arr.push(ann);
+    };
+    for (const ann of list) {
+      if (!ann || ann.lineStart == null) continue;
+      const start = Math.max(1, Number(ann.lineStart));
+      const end = ann.lineEnd != null ? Math.max(start, Number(ann.lineEnd)) : start;
+      const side = ann.side === 'left' ? 'left' : 'right';
+      const cappedEnd = Math.min(end, start + 200);
+      for (let ln = start; ln <= cappedEnd; ln += 1) {
+        pushMap(bySide, `${side}:${ln}`, ann);
+        pushMap(byLine, ln, ann);
+      }
+    }
+    return { annotationsBySideLine: bySide, annotationsByLine: byLine };
+  }, [annotations]);
+
+  const getLineAnnotations = useCallback(
+    (side, lineNumber) => {
+      if (lineNumber == null) return [];
+      const exact = annotationsBySideLine.get(`${side}:${lineNumber}`);
+      if (exact && exact.length > 0) return exact;
+      return [];
+    },
+    [annotationsBySideLine]
+  );
+
+  const openQuickAnnotate = useCallback(
+    ({ filePath, lineStart, lineEnd, side, codeExcerpt, anchorEvent }) => {
+      if (!onAddAnnotation || !filePath) return;
+      let anchorTop = 54;
+      let anchorLeft = null;
+      const viewerRect = viewerRef.current?.getBoundingClientRect();
+      if (anchorEvent?.currentTarget && viewerRect) {
+        const rect = anchorEvent.currentTarget.getBoundingClientRect();
+        const cardW = 360;
+        const cardH = 310;
+        anchorTop = clamp(
+          rect.bottom - viewerRect.top + 6,
+          44,
+          Math.max(44, viewerRect.height - cardH - 12)
+        );
+        anchorLeft = clamp(
+          rect.left - viewerRect.left,
+          12,
+          Math.max(12, viewerRect.width - cardW - 16)
+        );
+      }
+      setQuickAnnotate({
+        filePath,
+        lineStart: lineStart ?? null,
+        lineEnd: lineEnd ?? lineStart ?? null,
+        side: side === 'left' ? 'left' : 'right',
+        codeExcerpt: codeExcerpt || '',
+        tag: 'fix',
+        severity: 'major',
+        action: 'auto-fix',
+        body: '',
+        anchorTop,
+        anchorLeft,
+      });
+      requestAnimationFrame(() => {
+        quickAnnotateTextareaRef.current?.focus();
+      });
+    },
+    [onAddAnnotation]
+  );
+
+  const openQuickAnnotateForActiveBlock = useCallback(() => {
+    if (!onAddAnnotation || !diff?.path) return;
+    if (activeChangeBlock) {
+      const hasRight = Array.isArray(activeChangeBlock.rightLines) && activeChangeBlock.rightLines.length > 0;
+      const side = hasRight ? 'right' : 'left';
+      const lines = hasRight ? activeChangeBlock.rightLines : activeChangeBlock.leftLines;
+      const lineStart = lines?.[0]?.number ?? null;
+      const lineEnd = lines?.[lines.length - 1]?.number ?? lineStart;
+      openQuickAnnotate({
+        filePath: diff.path,
+        lineStart,
+        lineEnd,
+        side,
+        codeExcerpt: buildBlockExcerpt(activeChangeBlock, side),
+        anchorEvent: null,
+      });
+      return;
+    }
+    openQuickAnnotate({
+      filePath: diff.path,
+      lineStart: null,
+      lineEnd: null,
+      side: 'right',
+      codeExcerpt: '',
+      anchorEvent: null,
+    });
+  }, [activeChangeBlock, diff?.path, onAddAnnotation, openQuickAnnotate]);
+
+  const submitQuickAnnotate = useCallback(
+    (openTriageAfter = false) => {
+      if (!quickAnnotate || !onAddAnnotation) return;
+      const created = onAddAnnotation({
+        filePath: quickAnnotate.filePath,
+        lineStart: quickAnnotate.lineStart,
+        lineEnd: quickAnnotate.lineEnd,
+        side: quickAnnotate.side,
+        codeExcerpt: quickAnnotate.codeExcerpt,
+        tag: quickAnnotate.tag,
+        severity: quickAnnotate.severity,
+        action: quickAnnotate.action,
+        body: quickAnnotate.body.trim(),
+      });
+      setQuickAnnotate(null);
+      if (openTriageAfter) {
+        onOpenTriage?.(created?.id || null);
+      } else {
+        showNotice('已添加到 Codex Triage 队列');
+      }
+    },
+    [onAddAnnotation, onOpenTriage, quickAnnotate, showNotice]
+  );
+
   const showNotice = useCallback((text) => {
     setNotice(text);
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -661,6 +839,7 @@ export default function IdeaDiffViewer({
     setActiveMatchIdx(0);
     setHoveredAction(null);
     setBlameData(null);
+    setQuickAnnotate(null);
   }, [diffKey]);
 
   useEffect(() => {

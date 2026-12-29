@@ -109,8 +109,8 @@ function registerIpc() {
     return gitService.getRepositoryInfo(root);
   });
 
-  ipcMain.handle('commits', (_event, limit) => {
-    return gitService.getCommits(ensureRepository(), limit);
+  ipcMain.handle('commits', (_event, limit, options) => {
+    return gitService.getCommits(ensureRepository(), limit, options);
   });
 
   ipcMain.handle('changes', (_event, scope) => {

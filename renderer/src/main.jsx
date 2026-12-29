@@ -258,6 +258,7 @@ function App() {
 
   const [repo, setRepo] = useState(null);
   const [commits, setCommits] = useState([]);
+  const [historyAllBranches, setHistoryAllBranches] = useState(true);
   const [branchesData, setBranchesData] = useState({ current: '', locals: [] });
   const [workingGroups, setWorkingGroups] = useState({ staged: [], unstaged: [] });
   const [repoFiles, setRepoFiles] = useState([]);
@@ -561,7 +562,7 @@ function App() {
         }
 
         const [commitList, fileList, groupsData, branchesResult, worktreeList, recentList] = await Promise.all([
-          gitClient.commits(50).catch(() => []),
+          gitClient.commits(60, { all: historyAllBranches }).catch(() => []),
           gitClient.repoFiles().catch(() => []),
           gitClient.workingGroups().catch(() => ({ staged: [], unstaged: [] })),
           gitClient.branches().catch(() => ({ current: currentRepo.branch || '', locals: [] })),
@@ -592,13 +593,14 @@ function App() {
         setNotedPaths(collectNotedPaths(currentRepo, combined, safeRepoFiles));
 
         // Maintain or pick active commit for History tab
+        const headCommit = safeCommits.find(c => c.isHead) || safeCommits[0];
         const targetCommitHash =
           (preferredCommitHash && safeCommits.some(c => c.hash === preferredCommitHash)
             ? preferredCommitHash
             : '') ||
           (selectedCommitHash && safeCommits.some(c => c.hash === selectedCommitHash)
             ? selectedCommitHash
-            : safeCommits[0]?.hash || '');
+            : headCommit?.hash || '');
         setSelectedCommitHash(targetCommitHash);
 
         let commitFiles = [];
@@ -672,10 +674,11 @@ function App() {
             `已加载 ${currentRepo.name || currentRepo.path} · 已暂存 ${safeGroups.staged.length} / 未暂存 ${safeGroups.unstaged.length}`
           );
         } else if (autoSelectLatestIfClean && safeCommits.length > 0 && commitFiles.length > 0) {
-          setScope({ mode: 'commit', commit: safeCommits[0].hash });
+          const defaultCommit = safeCommits.find(c => c.isHead) || safeCommits[0];
+          setScope({ mode: 'commit', commit: defaultCommit.hash });
           setSelectedPath(commitFiles[0].path);
           setStatusMessage(
-            `工作区干净，已预览最近提交 ${safeCommits[0].shortHash}（${commitFiles.length} 个文件）`
+            `工作区干净，已预览最近提交 ${defaultCommit.shortHash}（${commitFiles.length} 个文件）`
           );
         } else if (nextTab === 'files' && safeRepoFiles.length > 0) {
           setSelectedPath(
@@ -698,7 +701,7 @@ function App() {
         setRepoLoading(false);
       }
     },
-    [loadCommitFiles, selectedCommitHash, sidebarTab]
+    [historyAllBranches, loadCommitFiles, selectedCommitHash, sidebarTab]
   );
 
   useEffect(() => {
@@ -1062,6 +1065,30 @@ function App() {
       }
     },
     [loadCommitFiles]
+  );
+
+  const handleHistoryAllBranchesChange = useCallback(
+    async nextAll => {
+      const flag = Boolean(nextAll);
+      setHistoryAllBranches(flag);
+      try {
+        const list = await gitClient.commits(60, { all: flag });
+        const safeList = Array.isArray(list) ? list : [];
+        setCommits(safeList);
+        if (safeList.length > 0 && !safeList.some(c => c.hash === selectedCommitHash)) {
+          const nextCommit = safeList.find(c => c.isHead) || safeList[0];
+          setSelectedCommitHash(nextCommit.hash);
+          const files = await loadCommitFiles(nextCommit.hash);
+          if (scope.mode === 'commit' && files.length > 0) {
+            setScope({ mode: 'commit', commit: nextCommit.hash });
+            setSelectedPath(files[0].path);
+          }
+        }
+      } catch (error) {
+        showNotice('danger', `加载分支历史失败：${formatError(error)}`);
+      }
+    },
+    [loadCommitFiles, scope.mode, selectedCommitHash, showNotice]
   );
 
   const handleCreateBranchFromCommit = useCallback(commit => {
@@ -1570,6 +1597,8 @@ function App() {
                 onSidebarTabChange={handleSidebarTabChange}
                 workingGroups={workingGroups}
                 commits={commits}
+                historyAllBranches={historyAllBranches}
+                onHistoryAllBranchesChange={handleHistoryAllBranchesChange}
                 selectedCommitHash={selectedCommitHash}
                 selectedCommitFiles={selectedCommitFiles}
                 selectedCommitLoading={selectedCommitLoading}

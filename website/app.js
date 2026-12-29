@@ -50,7 +50,9 @@
     btn.addEventListener('click', function () {
       var src = btn.getAttribute('data-hero-src');
       var alt = btn.getAttribute('data-hero-alt') || '';
-      var caption = btn.getAttribute('data-hero-caption') || '';
+      var caption = root.getAttribute('lang') === 'en'
+        ? (btn.getAttribute('data-hero-caption-en') || btn.getAttribute('data-hero-caption') || '')
+        : (btn.getAttribute('data-hero-caption') || '');
       if (heroShot && src) {
         heroShot.setAttribute('src', src);
         heroShot.setAttribute('alt', alt);
@@ -233,18 +235,36 @@
     hero_lede: 'Codex and Claude rewrite twenty files in seconds. Keep IDEA 3-column diffs and GitHub Desktop rhythm with zero code editor bloat.',
     hero_cta_primary: 'Download Latest',
     hero_cta_secondary: 'Watch Promo Film',
+    hero_btn_light: 'Light 3-Col',
+    hero_btn_dark: 'Dark 3-Col',
+    hero_caption_light: 'Light 3-column panoramic view with bidirectional adoption and persistent undo',
     demo_title: '25-second launch film: pain points, 3-column diff, and multi-format view',
     demo_lead: 'Scored and edited to show the AI review gap, IDEA-style bidirectional adoption, and instant artifact previews.',
-    why_title: 'The faster AI writes, the sharper review must be',
-    why_lead: 'Collapsed chat diffs only work for three lines. Repo-wide edits, renames, docs, and media deserve a dedicated review desk.',
+    why_title: 'Code editors write code. GitReviewLite is built purely for AI-era review',
+    why_lead: 'Collapsed chat diffs only work for three lines, and full editors invite accidental edits and distractions. Inspect whole AI deliveries on a focused review desk.',
+    why_col_angle: 'Key Advantage',
+    why_col_pain: 'Traditional Limit',
+    why_col_ours: 'GitReviewLite Approach',
+    why_r1_k: 'IDEA 3-column bidirectional adoption',
+    why_r1_p: 'Side-by-side diffs make it hard to cherry-pick 80% good AI edits from 20% mistakes',
+    why_r1_o: 'Left | Result | Right with curved ribbons, accept/skip arrows, and persistent undo stack',
+    why_r2_k: 'Dedicated review desk, zero mis-edits',
+    why_r2_p: 'Editors risk accidental keystrokes, indexing lag, and plugin clutter',
+    why_r2_o: 'No cursor edits, zero IDE bloat, built-in reviewed/unreviewed status and per-file notes',
+    why_r3_k: 'All-artifact multimodal preview',
+    why_r3_p: 'Videos, images, PDFs, tables, and SQLite databases scatter across separate apps',
+    why_r3_o: 'Play, zoom, render docs, and browse read-only SQLite tables inside one repo tree',
+    why_r4_k: 'Commit Graph + Worktrees + hunk staging',
+    why_r4_p: 'Parallel AI branches are tedious to switch and whole-file staging is too coarse',
+    why_r4_o: 'Color-coded branch topology, topbar WT switcher, and surgical single-hunk staging',
     matrix_title: 'Why no heavy editor: built purely for review',
     matrix_lead: 'Master diff review and delivery confirmation without competing with your coding editor or forcing terminal scrolling.',
     matrix_col_cap: 'Capability',
-    matrix_col_ide: 'Heavy IDE',
+    matrix_col_ide: 'IDEs & Code Editors',
     matrix_col_term: 'Terminal & Chat',
     matrix_r1: '3-column panoramic diff funnels',
     matrix_r1_g: 'Default 3-column + 4-color semantics',
-    matrix_r1_i: 'Available in select heavy IDEs',
+    matrix_r1_i: 'Mostly side-by-side or unified diff',
     matrix_r1_t: 'Plain line-by-line scrolling',
     matrix_r2: 'Inline Git Blame jump to commit',
     matrix_r2_g: 'Popover card jumps straight to commit diff',
@@ -258,6 +278,14 @@
     matrix_r4_g: 'Topbar worktree switcher + Ctrl+K palette',
     matrix_r4_i: 'Usually requires multiple windows',
     matrix_r4_t: 'Manual path switching',
+    matrix_r7: 'Graphical commit topology & file tree',
+    matrix_r7_g: 'Color Commit Graph + per-commit tree + revert/branch',
+    matrix_r7_i: 'Often requires plugins or extra windows',
+    matrix_r7_t: 'Plain ASCII log is hard to follow',
+    matrix_r8: 'Review progress & file notes',
+    matrix_r8_g: 'Reviewed checklist, notes, zero mis-edit guard',
+    matrix_r8_i: 'No built-in review tracking',
+    matrix_r8_t: 'No review state',
     matrix_r5: 'Video, image, CSV & SQLite viewer',
     matrix_r5_g: 'Same tree read-only preview + SQLite tables',
     matrix_r5_i: 'Needs multiple third-party plugins',
@@ -308,6 +336,14 @@
     if (langToggle) {
       langToggle.textContent = isEn ? '中文' : 'EN';
       langToggle.setAttribute('aria-pressed', isEn ? 'true' : 'false');
+    }
+    var activeHeroBtn = heroButtons.filter(function (b) {
+      return b.getAttribute('aria-pressed') === 'true';
+    })[0];
+    if (heroCaption && activeHeroBtn) {
+      heroCaption.textContent = isEn
+        ? (activeHeroBtn.getAttribute('data-hero-caption-en') || activeHeroBtn.getAttribute('data-hero-caption') || '')
+        : (activeHeroBtn.getAttribute('data-hero-caption') || '');
     }
   }
 

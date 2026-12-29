@@ -190,7 +190,9 @@ function gitReviewApiPlugin() {
           if (pathname === '/commits' && req.method === 'GET') {
             const limitParam = reqUrl.searchParams.get('limit');
             const limit = limitParam ? Number(limitParam) : 20;
-            return sendJson(res, 200, gitService.getCommits(repoRoot, limit));
+            const allParam = reqUrl.searchParams.get('all');
+            const all = allParam === '1' || allParam === 'true';
+            return sendJson(res, 200, gitService.getCommits(repoRoot, limit, { all }));
           }
 
           if (pathname === '/changes' && req.method === 'GET') {

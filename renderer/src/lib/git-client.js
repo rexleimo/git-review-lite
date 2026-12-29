@@ -57,9 +57,10 @@ export const gitClient = {
     return ipc.chooseRepository();
   },
 
-  async commits(limit = 50) {
-    if (isElectron) return ipc.commits(limit);
+  async commits(limit = 50, options = {}) {
+    if (isElectron) return ipc.commits(limit, options);
     const params = new URLSearchParams({ limit: String(limit) });
+    if (options && options.all) params.set('all', '1');
     return fetchJson('/api/git/commits?' + params.toString());
   },
 

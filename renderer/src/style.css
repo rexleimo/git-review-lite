@@ -5442,3 +5442,196 @@ body {
   color: #ddd6fe;
   border-color: #a78bfa;
 }
+
+/* =========================================================================
+   History Commit Graph Topology Rail & Branch/Tag Pills
+   ========================================================================= */
+.panel-controls.history-scope-bar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.file-panel .history-scope-bar .history-scope-segmented {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  min-block-size: 28px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+}
+
+.file-panel .history-scope-bar .rw-segmented-track {
+  width: 100%;
+  height: 28px;
+  min-block-size: 28px;
+  padding: 2px;
+  gap: 2px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+}
+
+.file-panel .history-scope-bar .rw-segment {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+}
+
+.file-panel .history-scope-bar .rw-segment span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-block-size: 0;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.history-scope-meta {
+  flex: 0 0 auto;
+  font: 700 10.5px/1 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--rw-muted);
+  white-space: nowrap;
+}
+
+.history-commit-btn.history-commit-row {
+  flex-direction: row;
+  align-items: stretch;
+  gap: 6px;
+  padding: 0 10px 0 4px;
+  min-height: 48px;
+}
+
+.history-graph-rail {
+  position: relative;
+  flex: 0 0 auto;
+  align-self: stretch;
+  display: block;
+  overflow: hidden;
+}
+
+.history-graph-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.history-graph-dot {
+  position: absolute;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: var(--lane-color, #2563EB);
+  border: 1.5px solid var(--rw-paper);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.history-graph-dot.is-merge {
+  width: 10px;
+  height: 10px;
+  background: var(--rw-paper);
+  border: 2.5px solid var(--lane-color, #2563EB);
+}
+
+.history-graph-dot.is-head {
+  width: 11px;
+  height: 11px;
+  background: #FFD43B;
+  border: 2px solid #111111;
+  box-shadow: 0 0 0 1.5px var(--rw-paper);
+}
+
+:root[data-theme="dark"] .history-graph-dot.is-head {
+  border-color: #111111;
+  box-shadow: 0 0 0 1.5px #FFD43B;
+}
+
+.history-commit-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 7px 0;
+}
+
+.history-ref-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.history-ref-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 148px;
+  padding: 1px 5px;
+  border: 1px solid var(--rw-frame);
+  font: 700 10px/1.25 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-ref-pill.is-head {
+  background: #FFD43B;
+  color: #111111;
+  border-color: #111111;
+}
+
+.history-ref-pill.is-local {
+  background: #DBEAFE;
+  color: #1E3A8A;
+  border-color: #1E3A8A;
+}
+
+.history-ref-pill.is-tag {
+  background: #FEF3C7;
+  color: #92400E;
+  border-color: #92400E;
+}
+
+.history-ref-pill.is-remote {
+  background: #DCFCE7;
+  color: #166534;
+  border-color: #166534;
+}
+
+.history-ref-pill.is-more {
+  background: var(--rw-recessed);
+  color: var(--rw-muted);
+  border-color: var(--rw-grid);
+}
+
+:root[data-theme="dark"] .history-ref-pill.is-local {
+  background: rgba(59, 130, 246, 0.24);
+  color: #BFDBFE;
+  border-color: #60A5FA;
+}
+
+:root[data-theme="dark"] .history-ref-pill.is-tag {
+  background: rgba(245, 158, 11, 0.22);
+  color: #FDE68A;
+  border-color: #FBBF24;
+}
+
+:root[data-theme="dark"] .history-ref-pill.is-remote {
+  background: rgba(34, 197, 94, 0.2);
+  color: #BBF7D0;
+  border-color: #4ADE80;
+}

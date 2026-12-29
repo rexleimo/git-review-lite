@@ -2,8 +2,9 @@ import { Button } from 'wild-ui/components/button';
 import { TextArea } from 'wild-ui/components/fields';
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from 'wild-ui/components/surfaces';
 
-export function ReviewNotesDrawer({ open, filePath, note, onChange, onClose }) {
+export function ReviewNotesDrawer({ open, filePath, note, onChange, onClose, onPromoteToTriage }) {
   if (!open) return null;
+  const hasContent = Boolean(note && note.trim());
 
   return (
     <Card className="notes-drawer" density="flush" role="region" aria-label="审查备注">
@@ -16,6 +17,17 @@ export function ReviewNotesDrawer({ open, filePath, note, onChange, onClose }) {
           </CardDescription>
         </div>
         <div className="notes-drawer-actions">
+          {hasContent && onPromoteToTriage ? (
+            <Button
+              size="xs"
+              variant="primary"
+              disabled={!filePath}
+              onClick={() => onPromoteToTriage(filePath, note.trim())}
+              title="将此备注转为 Codex Review Triage 队列标签"
+            >
+              ⚡ 转为 Triage 标签
+            </Button>
+          ) : null}
           {note ? (
             <Button
               size="xs"

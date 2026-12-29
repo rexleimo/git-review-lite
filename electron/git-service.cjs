@@ -790,27 +790,88 @@ function getRepositoryInfo(repoPath) {
   };
 }
 
-function getCommits(repoPath, limit = 20) {
+const KNOWN_REMOTE_PREFIXES = new Set(['origin', 'upstream', 'github', 'gitlab', 'bitbucket']);
+
+function parseCommitDecorations(raw, remoteNames = null) {
+  if (!raw || typeof raw !== 'string') return [];
+  const remotes =
+    remoteNames instanceof Set
+      ? remoteNames
+      : Array.isArray(remoteNames)
+        ? new Set(remoteNames)
+        : KNOWN_REMOTE_PREFIXES;
+  const tokens = raw.split(',').map(part => part.trim()).filter(Boolean);
+  const refs = [];
+  for (const token of tokens) {
+    if (token.startsWith('HEAD -> ')) {
+      const name = token.slice('HEAD -> '.length).trim();
+      if (name) refs.push({ name, kind: 'head', isCurrent: true });
+      continue;
+    }
+    if (token === 'HEAD') {
+      refs.push({ name: 'HEAD', kind: 'head', isCurrent: true });
+      continue;
+    }
+    if (token.startsWith('tag: ')) {
+      const name = token.slice('tag: '.length).trim();
+      if (name) refs.push({ name, kind: 'tag', isCurrent: false });
+      continue;
+    }
+    if (token.includes('/HEAD') || token.includes(' -> ')) {
+      continue;
+    }
+    const slashIdx = token.indexOf('/');
+    if (slashIdx > 0 && remotes.has(token.slice(0, slashIdx))) {
+      refs.push({ name: token, kind: 'remote', isCurrent: false });
+      continue;
+    }
+    refs.push({ name: token, kind: 'local', isCurrent: false });
+  }
+  return refs;
+}
+
+function getCommits(repoPath, limit = 20, options = {}) {
   const root = resolveRepoRoot(repoPath);
   const head = getHeadInfo(root);
   if (!head.hasHead) return [];
 
-  const parsedLimit = Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : 20;
-  const safeLimit = Math.max(1, Math.min(200, parsedLimit));
+  let resolvedLimit = limit;
+  let resolvedOptions = options;
+  if (limit && typeof limit === 'object') {
+    resolvedLimit = limit.limit;
+    resolvedOptions = limit;
+  }
 
-  const format = '%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1e';
-  const out = runGit(root, ['log', '-n', String(safeLimit), `--format=${format}`], { allowFail: true });
+  const parsedLimit = Number.isFinite(Number(resolvedLimit)) ? Math.floor(Number(resolvedLimit)) : 20;
+  const safeLimit = Math.max(1, Math.min(200, parsedLimit));
+  const includeAll = Boolean(resolvedOptions && resolvedOptions.all);
+
+  const format = '%H%x1f%h%x1f%P%x1f%D%x1f%s%x1f%an%x1f%cr%x1e';
+  const remoteNames = new Set(getRemoteNames(root));
+  const args = ['log', '--topo-order'];
+  if (includeAll) args.push('--all');
+  args.push('-n', String(safeLimit), `--format=${format}`);
+  const out = runGit(root, args, { allowFail: true });
   if (!out) return [];
 
   const commits = [];
   for (const record of out.split('\x1e')) {
     const cleaned = record.replace(/^\r?\n/, '');
     if (!cleaned) continue;
-    const [hash, shortHash, subject, author, relativeDate] = cleaned.split('\x1f');
+    const [hash, shortHash, parentsRaw, decorationsRaw, subject, author, relativeDate] = cleaned.split('\x1f');
     if (!hash) continue;
+    const cleanHash = hash.trim();
+    const parents = String(parentsRaw || '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const refs = parseCommitDecorations(decorationsRaw, remoteNames);
     commits.push({
-      hash: hash.trim(),
-      shortHash: (shortHash || hash.slice(0, 7)).trim(),
+      hash: cleanHash,
+      shortHash: (shortHash || cleanHash.slice(0, 7)).trim(),
+      parents,
+      refs,
+      isHead: Boolean(head.fullHash && cleanHash === head.fullHash),
       subject: subject || '(无提交说明)',
       author: author || 'Unknown',
       relativeDate: relativeDate || '',
@@ -2398,6 +2459,7 @@ module.exports = {
   resolveGitBinary,
   resolveRepoRoot,
   getRepositoryInfo,
+  parseCommitDecorations,
   getCommits,
   getChanges,
   getWorkingGroups,
