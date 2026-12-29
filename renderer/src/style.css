@@ -123,26 +123,29 @@ button, textarea { font: inherit; }
 .lock-mark { color: var(--muted); font-size: 11px; }
 .details-button { margin-left: auto; border: 0; background: transparent; color: var(--accent); }
 .merge-scroll { flex: 1; min-height: 250px; overflow: auto; background: var(--editor); }
-.merge-line-row, .merge-change-block { display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: start; border-bottom: 1px solid var(--line-subtle); }
+.merge-line-row, .merge-change-block { display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: start; }
+.merge-change-block { position: relative; }
 .merge-code-line { display: grid; grid-template-columns: 42px 17px minmax(0, 1fr); min-height: 23px; padding-right: 8px; overflow: hidden; white-space: pre; }
-.merge-code-line + .merge-code-line { border-top: 1px solid var(--line-subtle); }
 .merge-code-line code { min-width: 0; overflow: hidden; color: inherit; font: inherit; text-overflow: ellipsis; }
 .merge-line-number { padding-right: 8px; color: var(--muted); text-align: right; user-select: none; }
 .merge-line-marker { color: var(--muted); text-align: center; user-select: none; }
 .merge-line-row > .merge-code-line + .merge-code-line, .merge-change-block > div + div { border-left: 1px solid var(--line); }
 .center-line { background: var(--editor); }
-.merge-gap { padding: 6px; border-bottom: 1px solid var(--line-subtle); background: var(--panel); color: var(--muted); text-align: center; font: 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+.merge-gap { min-height: 25px; padding: 5px; background: var(--panel); color: var(--muted); text-align: center; font: 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
 .merge-change-block > .merge-block-source:first-child { background: var(--left-bg); }
 .merge-change-block > .merge-block-source:last-child { background: var(--right-bg); }
 .merge-change-block.is-conflict > .merge-block-source:first-child { background: var(--left-strong); }
 .merge-change-block.is-conflict > .merge-block-source:last-child { background: var(--right-strong); }
-.merge-result-block { min-width: 0; background: var(--editor); }
+.merge-result-block { position: relative; min-width: 0; background: var(--editor); }
 .is-conflict .merge-result-block { background: var(--conflict-bg); }
 .merge-editor { display: grid; grid-template-columns: 42px minmax(0, 1fr); min-width: 0; }
 .merge-editor-gutter { display: flex; flex-direction: column; align-items: flex-end; padding-right: 8px; color: var(--muted); line-height: 23px; user-select: none; }
 .merge-editor textarea { width: 100%; min-height: 23px; padding: 0 8px 0 0; resize: vertical; overflow: auto; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; line-height: 23px; white-space: pre; }
-.merge-block-actions { display: flex; justify-content: space-between; gap: 4px; min-height: 28px; padding: 3px 6px; border-top: 1px solid var(--line); background: var(--panel); }
-.merge-block-actions button { padding: 3px 7px; }
+.merge-block-actions { position: absolute; inset: 0; z-index: 2; pointer-events: none; border: 0; background: transparent; }
+.merge-block-actions span { display: none; }
+.merge-block-actions button { position: absolute; top: 2px; width: 24px; height: 22px; padding: 0; pointer-events: auto; border-radius: 3px; background: var(--panel-raised); font-size: 15px; line-height: 20px; }
+.merge-block-actions button:first-of-type { left: 3px; }
+.merge-block-actions button:last-of-type { right: 3px; }
 .merge-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 9px 12px; border-top: 1px solid var(--line); background: var(--panel); }
 .footer-button { min-width: 112px; padding: 7px 14px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-raised); color: var(--text); cursor: pointer; font: 600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
 .footer-button.primary { border-color: var(--accent); background: var(--accent); color: #fff; }

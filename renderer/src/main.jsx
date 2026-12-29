@@ -310,7 +310,7 @@ function MergeSection({ section, index, resultStart, onUpdate, sectionRef }) {
         <div className="merge-editor-gutter">{Array.from({ length: Math.max(result.length, 1) }, (_, lineIndex) => <span key={lineIndex}>{resultStart + lineIndex}</span>)}</div>
         <textarea aria-label={'编辑第 ' + resultStart + ' 行附近的合并结果'} rows={Math.max(result.length, 1)} value={resultValue} onChange={event => onUpdate(index, event.target.value)} spellCheck="false" />
       </div>
-      <div className="merge-block-actions">{left.length ? <button type="button" onClick={() => onUpdate(index, left.map(line => line.text).join('\n'))}>← 使用左侧</button> : <span />}{right.length ? <button type="button" onClick={() => onUpdate(index, right.map(line => line.text).join('\n'))}>使用右侧 →</button> : <span />}</div>
+      <div className="merge-block-actions">{left.length ? <button type="button" title="使用左侧" aria-label="使用左侧" onClick={() => onUpdate(index, left.map(line => line.text).join('\n'))}>←</button> : <span />}{right.length ? <button type="button" title="使用右侧" aria-label="使用右侧" onClick={() => onUpdate(index, right.map(line => line.text).join('\n'))}>→</button> : <span />}</div>
     </div>
     <div className="merge-block-source">{Array.from({ length: rowCount }, (_, lineIndex) => <CodeLine key={lineIndex} line={right[lineIndex]} tone="right" />)}</div>
   </div>;
