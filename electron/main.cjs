@@ -1,10 +1,11 @@
 'use strict';
 
-const { app, BrowserWindow, dialog, ipcMain, protocol } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, protocol, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const gitService = require('./git-service.cjs');
+const codexService = require('./codex-service.cjs');
 
 const MEDIA_SCHEME = 'git-review-media';
 
@@ -234,6 +235,48 @@ function registerIpc() {
   ipcMain.handle('unstage-hunk', (_event, payload) => {
     return gitService.unstageHunk(ensureRepository(), payload?.filePath, payload?.patchText);
   });
+
+  ipcMain.handle('codex-status', () => {
+    return codexService.getStatus(repositoryPath || '');
+  });
+
+  ipcMain.handle('codex-threads', (_event, opts = {}) => {
+    return codexService.listThreads(opts?.repoRoot || repositoryPath || '', opts?.limit);
+  });
+
+  ipcMain.handle('codex-dispatch', (_event, payload = {}) => {
+    return codexService.dispatchTask({
+      ...payload,
+      repoRoot: payload?.repoRoot || ensureRepository(),
+      openUrlFn: (url) => shell.openExternal(url),
+    });
+  });
+
+  ipcMain.handle('codex-followup', (_event, payload = {}) => {
+    return codexService.sendFollowUp({
+      ...payload,
+      repoRoot: payload?.repoRoot || ensureRepository(),
+    });
+  });
+
+  ipcMain.handle('codex-approve', (_event, payload = {}) => {
+    return codexService.respondApproval(payload?.requestId, payload?.decision);
+  });
+
+  ipcMain.handle('codex-interrupt', (_event, payload = {}) => {
+    return codexService.interruptTurn({
+      threadId: payload?.threadId,
+      turnId: payload?.turnId,
+    });
+  });
+
+  ipcMain.handle('codex-open-desktop', (_event, payload = {}) => {
+    return codexService.openInCodexDesktop({
+      ...payload,
+      repoRoot: payload?.repoRoot || repositoryPath || '',
+      openUrlFn: (url) => shell.openExternal(url),
+    });
+  });
 }
 
 function getHttpStatusForError(error) {
@@ -343,10 +386,19 @@ app.whenReady().then(() => {
   loadStoredRepository();
   registerMediaProtocol();
   registerIpc();
+  codexService.onEvent((ev) => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('codex-event', ev);
+    }
+  });
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('before-quit', () => {
+  codexService.shutdown();
 });
 
 app.on('window-all-closed', () => {

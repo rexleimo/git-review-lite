@@ -39,4 +39,16 @@ contextBridge.exposeInMainWorld('gitReview', {
   readSqlite: (filePath, options = {}) => ipcRenderer.invoke('read-sqlite', { filePath, ...options }),
   stageHunk: (filePath, patchText) => ipcRenderer.invoke('stage-hunk', { filePath, patchText }),
   unstageHunk: (filePath, patchText) => ipcRenderer.invoke('unstage-hunk', { filePath, patchText }),
+  codexStatus: () => ipcRenderer.invoke('codex-status'),
+  codexThreads: (opts = {}) => ipcRenderer.invoke('codex-threads', opts),
+  codexDispatch: (payload) => ipcRenderer.invoke('codex-dispatch', payload),
+  codexFollowUp: (payload) => ipcRenderer.invoke('codex-followup', payload),
+  codexApprove: (payload) => ipcRenderer.invoke('codex-approve', payload),
+  codexInterrupt: (payload) => ipcRenderer.invoke('codex-interrupt', payload),
+  codexOpenDesktop: (payload) => ipcRenderer.invoke('codex-open-desktop', payload),
+  onCodexEvent: (callback) => {
+    const h = (_e, ev) => callback(ev);
+    ipcRenderer.on('codex-event', h);
+    return () => ipcRenderer.removeListener('codex-event', h);
+  },
 });

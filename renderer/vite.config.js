@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const gitService = require('../electron/git-service.cjs');
+const codexService = require('../electron/codex-service.cjs');
 
 let activeRepoRoot = process.env.GIT_REVIEW_REPO
   ? path.resolve(process.env.GIT_REVIEW_REPO)
@@ -307,6 +308,94 @@ function gitReviewApiPlugin() {
           const message = error instanceof Error ? error.message : String(error);
           return sendJson(res, getHttpStatusForError(error), { error: message });
         }
+      });
+
+      server.middlewares.use('/api/codex', (req, res, next) => {
+        const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        const pathname = reqUrl.pathname;
+        const repoRoot = resolveRepoRootForRequest();
+
+        if (pathname === '/status' && req.method === 'GET') {
+          codexService
+            .getStatus(repoRoot)
+            .then((data) => sendJson(res, 200, data))
+            .catch((error) => {
+              const message = error instanceof Error ? error.message : String(error);
+              sendJson(res, getHttpStatusForError(error), { error: message });
+            });
+          return;
+        }
+
+        if (pathname === '/threads' && req.method === 'GET') {
+          const limitParam = reqUrl.searchParams.get('limit');
+          const limit = limitParam ? Number(limitParam) : undefined;
+          const targetRepo = reqUrl.searchParams.get('repoRoot') || repoRoot;
+          codexService
+            .listThreads(targetRepo, limit)
+            .then((data) => sendJson(res, 200, data))
+            .catch((error) => {
+              const message = error instanceof Error ? error.message : String(error);
+              sendJson(res, getHttpStatusForError(error), { error: message });
+            });
+          return;
+        }
+
+        if (pathname === '/events' && req.method === 'GET') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache, no-transform');
+          res.setHeader('Connection', 'keep-alive');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.flushHeaders?.();
+          res.write(': connected\n\n');
+
+          const unsubscribe = codexService.onEvent((ev) => {
+            if (!res.writableEnded && !res.destroyed) {
+              res.write(`data: ${JSON.stringify(ev)}\n\n`);
+            }
+          });
+
+          const keepalive = setInterval(() => {
+            if (!res.writableEnded && !res.destroyed) {
+              res.write(': ping\n\n');
+            }
+          }, 25000);
+          keepalive.unref?.();
+
+          const cleanup = () => {
+            clearInterval(keepalive);
+            unsubscribe();
+          };
+          req.on('close', cleanup);
+          res.on('close', cleanup);
+          return;
+        }
+
+        const postRoutes = new Map([
+          ['/dispatch', (body) => codexService.dispatchTask({ ...body, repoRoot: body.repoRoot || repoRoot })],
+          ['/followup', (body) => codexService.sendFollowUp({ ...body, repoRoot: body.repoRoot || repoRoot })],
+          ['/approve', (body) => codexService.respondApproval(body.requestId, body.decision)],
+          ['/interrupt', (body) => codexService.interruptTurn({ threadId: body.threadId, turnId: body.turnId })],
+          ['/open-desktop', (body) => codexService.openInCodexDesktop({ ...body, repoRoot: body.repoRoot || repoRoot })],
+        ]);
+
+        if (postRoutes.has(pathname) && req.method === 'POST') {
+          const handler = postRoutes.get(pathname);
+          readJsonBody(req)
+            .then((body) => Promise.resolve(handler(body)))
+            .then((data) => sendJson(res, 200, data))
+            .catch((error) => {
+              const message = error instanceof Error ? error.message : String(error);
+              sendJson(res, getHttpStatusForError(error), { error: message });
+            });
+          return;
+        }
+
+        return next();
+      });
+
+      server.httpServer?.on('close', () => {
+        codexService.shutdown();
       });
     },
   };

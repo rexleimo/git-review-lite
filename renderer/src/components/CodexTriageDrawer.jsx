@@ -1,0 +1,1425 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Alert,
+  Badge,
+  Button,
+  Empty,
+  Input,
+  Segmented,
+  Spinner,
+  Textarea,
+} from 'wild-ui';
+import { codexClient } from '../lib/codex-client.js';
+import {
+  DISPATCH_MODES,
+  TRIAGE_ACTIONS,
+  TRIAGE_SEVERITIES,
+  TRIAGE_TAGS,
+  compileTriagePrompt,
+  createAnnotation,
+  deleteAnnotation,
+  formatLineRef,
+  getActionMeta,
+  getDispatchModeMeta,
+  getSeverityMeta,
+  getTagMeta,
+  groupAnnotationsByFile,
+  markAnnotationsDispatched,
+  toggleAnnotationResolved,
+  updateAnnotation,
+} from '../lib/review-triage.js';
+
+const DRAWER_TAB_OPTIONS = [
+  { value: 'queue', label: '标注队列' },
+  { value: 'session', label: '实时会话' },
+  { value: 'threads', label: '项目会话' },
+];
+
+const STATUS_FILTER_OPTIONS = [
+  { value: 'active', label: '待处理' },
+  { value: 'all', label: '全部' },
+  { value: 'resolved', label: '已解决' },
+];
+
+function toBadgeTone(tone) {
+  if (tone === 'danger' || tone === 'warning' || tone === 'info' || tone === 'success') {
+    return tone;
+  }
+  if (tone === 'accent') return 'info';
+  return 'neutral';
+}
+
+function normalizeThreadsPayload(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload?.threads)) return payload.threads;
+  if (Array.isArray(payload?.data)) return payload.data;
+  return [];
+}
+
+function normalizeModelOption(entry) {
+  if (typeof entry === 'string') {
+    return { value: entry, label: entry };
+  }
+  if (entry && typeof entry === 'object') {
+    const value = entry.model || entry.id || entry.name || '';
+    const label = entry.displayName || entry.name || value;
+    if (value) return { value, label };
+  }
+  return null;
+}
+
+function formatRelativeTime(value) {
+  if (!value) return '';
+  let ms = 0;
+  if (typeof value === 'number') {
+    ms = value < 1e12 ? value * 1000 : value;
+  } else {
+    const parsed = Date.parse(String(value));
+    if (Number.isNaN(parsed)) return String(value);
+    ms = parsed;
+  }
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)} 天前`;
+  return new Date(ms).toLocaleDateString();
+}
+
+async function copyText(text) {
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const el = document.createElement('textarea');
+    el.value = text;
+    el.setAttribute('readonly', '');
+    el.style.position = 'fixed';
+    el.style.top = '-9999px';
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(el);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function appendStreamDelta(entries, kind, event) {
+  const key = event.itemId || `${kind}:${event.turnId || 'active'}`;
+  const delta = typeof event.delta === 'string' ? event.delta : '';
+  if (!delta) return entries;
+  const idx = entries.findIndex((entry) => entry.key === key && entry.kind === kind);
+  if (idx >= 0) {
+    const next = [...entries];
+    next[idx] = { ...next[idx], text: next[idx].text + delta };
+    return next;
+  }
+  return [
+    ...entries,
+    {
+      id: `${key}_${Date.now()}`,
+      key,
+      kind,
+      threadId: event.threadId || null,
+      turnId: event.turnId || null,
+      text: delta,
+      title: kind === 'reasoning' ? '推理摘要' : kind === 'command' ? '命令输出' : 'Codex 回复',
+    },
+  ];
+}
+
+export function CodexTriageDrawer({
+  open,
+  onClose,
+  repo = null,
+  scopeLabel = '当前工作区',
+  currentFilePath = '',
+  annotations = [],
+  onAnnotationsChange,
+  focusAnnotationId = null,
+  onJumpToAnnotation,
+  onRefreshRepo,
+  fileNotesCount = 0,
+  onImportFileNotes,
+  onNotify,
+}) {
+  const [activeTab, setActiveTab] = useState('queue');
+  const [tagFilter, setTagFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('active');
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [editingId, setEditingId] = useState(null);
+  const [editingBody, setEditingBody] = useState('');
+  const [highlightedId, setHighlightedId] = useState(null);
+
+  // Quick file-level annotation form
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickTag, setQuickTag] = useState('fix');
+  const [quickSeverity, setQuickSeverity] = useState('major');
+  const [quickAction, setQuickAction] = useState('auto-fix');
+  const [quickBody, setQuickBody] = useState('');
+
+  // Dispatch controls
+  const [dispatchMode, setDispatchMode] = useState('triage-and-fix');
+  const [targetThreadId, setTargetThreadId] = useState('');
+  const [selectedModel, setSelectedModel] = useState('');
+  const [extraInstructions, setExtraInstructions] = useState('');
+  const [dispatching, setDispatching] = useState(false);
+
+  // Codex backend state
+  const [codexStatus, setCodexStatus] = useState(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [threads, setThreads] = useState([]);
+  const [threadsLoading, setThreadsLoading] = useState(false);
+  const [showAllThreads, setShowAllThreads] = useState(false);
+
+  // Live session state
+  const [activeThreadId, setActiveThreadId] = useState('');
+  const [activeTurnId, setActiveTurnId] = useState('');
+  const [turnRunning, setTurnRunning] = useState(false);
+  const [streamEntries, setStreamEntries] = useState([]);
+  const [pendingApprovals, setPendingApprovals] = useState([]);
+  const [followUpText, setFollowUpText] = useState('');
+  const [sendingFollowUp, setSendingFollowUp] = useState(false);
+  const [sessionError, setSessionError] = useState('');
+
+  const cardRefs = useRef(new Map());
+  const streamEndRef = useRef(null);
+  const prevAnnotationIdsRef = useRef(new Set());
+  const onRefreshRepoRef = useRef(onRefreshRepo);
+  const onNotifyRef = useRef(onNotify);
+
+  useEffect(() => {
+    onRefreshRepoRef.current = onRefreshRepo;
+  }, [onRefreshRepo]);
+
+  useEffect(() => {
+    onNotifyRef.current = onNotify;
+  }, [onNotify]);
+
+  const notify = useCallback((tone, message) => {
+    if (onNotifyRef.current) {
+      onNotifyRef.current(tone, message);
+    }
+  }, []);
+
+  const refreshStatus = useCallback(async () => {
+    setStatusLoading(true);
+    try {
+      const result = await codexClient.status();
+      setCodexStatus(result || null);
+    } catch (error) {
+      setCodexStatus({
+        installed: false,
+        desktopAppAvailable: false,
+        connected: false,
+        models: [],
+        error: error?.message || '无法连接 Codex 服务',
+      });
+    } finally {
+      setStatusLoading(false);
+    }
+  }, []);
+
+  const refreshThreads = useCallback(async () => {
+    setThreadsLoading(true);
+    try {
+      const result = await codexClient.listThreads({ limit: 30, repoRoot: repo?.path });
+      setThreads(normalizeThreadsPayload(result));
+    } catch {
+      setThreads([]);
+    } finally {
+      setThreadsLoading(false);
+    }
+  }, [repo?.path]);
+
+  // Load status and threads when drawer opens or repo changes
+  useEffect(() => {
+    if (!open) return;
+    refreshStatus();
+    refreshThreads();
+  }, [open, repo?.path, refreshStatus, refreshThreads]);
+
+  // Subscribe to Codex live events on mount
+  useEffect(() => {
+    if (typeof codexClient?.subscribe !== 'function') return undefined;
+    const unsubscribe = codexClient.subscribe((event) => {
+      if (!event || typeof event !== 'object') return;
+      const type = event.type;
+
+      if (type === 'turn-started') {
+        setTurnRunning(true);
+        setSessionError('');
+        if (event.threadId) setActiveThreadId(event.threadId);
+        if (event.turnId) setActiveTurnId(event.turnId);
+        return;
+      }
+
+      if (type === 'agent-delta') {
+        setStreamEntries((prev) => appendStreamDelta(prev, 'agent', event));
+        return;
+      }
+
+      if (type === 'reasoning-delta') {
+        setStreamEntries((prev) => appendStreamDelta(prev, 'reasoning', event));
+        return;
+      }
+
+      if (type === 'command-delta') {
+        setStreamEntries((prev) => appendStreamDelta(prev, 'command', event));
+        return;
+      }
+
+      if (type === 'file-change') {
+        setStreamEntries((prev) => {
+          const key = event.itemId || `fc:${event.turnId || 'active'}`;
+          const summary = event.summary || '文件变更';
+          const patch = typeof event.patch === 'string' ? event.patch : '';
+          const idx = prev.findIndex((entry) => entry.key === key && entry.kind === 'file-change');
+          const nextEntry = {
+            id: `${key}_${Date.now()}`,
+            key,
+            kind: 'file-change',
+            threadId: event.threadId || null,
+            turnId: event.turnId || null,
+            title: summary,
+            text: patch,
+          };
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = { ...copy[idx], ...nextEntry };
+            return copy;
+          }
+          return [...prev, nextEntry];
+        });
+        return;
+      }
+
+      if (type === 'approval-request') {
+        setPendingApprovals((prev) => {
+          if (prev.some((req) => req.requestId === event.requestId)) return prev;
+          return [...prev, event];
+        });
+        setActiveTab('session');
+        notify('warning', `Codex 请求授权：${event.title || event.kind || '操作确认'}`);
+        return;
+      }
+
+      if (type === 'turn-completed') {
+        setTurnRunning(false);
+        setActiveTurnId('');
+        if (event.error) {
+          const msg = typeof event.error === 'string' ? event.error : event.error?.message || '执行失败';
+          setSessionError(msg);
+          setStreamEntries((prev) => [
+            ...prev,
+            {
+              id: `err_${Date.now()}`,
+              key: `err_${Date.now()}`,
+              kind: 'error',
+              title: '执行异常',
+              text: msg,
+            },
+          ]);
+        } else {
+          const rawStatus = event.status;
+          const statusText = rawStatus && typeof rawStatus === 'object'
+            ? rawStatus.type || ''
+            : String(rawStatus || '');
+          setStreamEntries((prev) => [
+            ...prev,
+            {
+              id: `done_${Date.now()}`,
+              key: `done_${Date.now()}`,
+              kind: 'status',
+              title: statusText ? `回合结束（${statusText}）` : '回合已完成',
+              text: '',
+            },
+          ]);
+        }
+        onRefreshRepoRef.current?.();
+        return;
+      }
+
+      if (type === 'error') {
+        const msg = event.message || 'Codex 返回错误';
+        setSessionError(msg);
+        setStreamEntries((prev) => [
+          ...prev,
+          {
+            id: `err_${Date.now()}`,
+            key: `err_${Date.now()}`,
+            kind: 'error',
+            title: '错误',
+            text: msg,
+          },
+        ]);
+      }
+    });
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, [notify]);
+
+  // Keep selectedIds synced: auto-select newly created open items, drop deleted/resolved items
+  useEffect(() => {
+    const currentIds = new Set(annotations.map((item) => item.id));
+    setSelectedIds((prev) => {
+      const next = new Set();
+      for (const id of prev) {
+        const item = annotations.find((a) => a.id === id);
+        if (item && item.status !== 'resolved') next.add(id);
+      }
+      for (const item of annotations) {
+        if (!prevAnnotationIdsRef.current.has(item.id) && item.status === 'open') {
+          next.add(item.id);
+        }
+      }
+      return next;
+    });
+    prevAnnotationIdsRef.current = currentIds;
+  }, [annotations]);
+
+  // Scroll stream to bottom when new streaming chunks arrive
+  useEffect(() => {
+    if (activeTab === 'session' && streamEndRef.current) {
+      streamEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [activeTab, streamEntries]);
+
+  // Focus requested annotation card when focusAnnotationId changes
+  useEffect(() => {
+    if (!open || !focusAnnotationId) return;
+    const target = annotations.find((item) => item.id === focusAnnotationId);
+    if (!target) return;
+    setActiveTab('queue');
+    setHighlightedId(target.id);
+    if (tagFilter !== 'all' && target.tag !== tagFilter) {
+      setTagFilter('all');
+    }
+    if (statusFilter === 'active' && target.status === 'resolved') {
+      setStatusFilter('all');
+    } else if (statusFilter === 'resolved' && target.status !== 'resolved') {
+      setStatusFilter('all');
+    }
+    if (target.status !== 'resolved') {
+      setSelectedIds((prev) => new Set([...prev, target.id]));
+    }
+    const timer = window.setTimeout(() => {
+      const el = cardRefs.current.get(target.id);
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [open, focusAnnotationId, annotations, tagFilter, statusFilter]);
+
+  const modelOptions = useMemo(() => {
+    const raw = Array.isArray(codexStatus?.models) ? codexStatus.models : [];
+    const seen = new Set();
+    const list = [];
+    for (const entry of raw) {
+      const opt = normalizeModelOption(entry);
+      if (opt && !seen.has(opt.value)) {
+        seen.add(opt.value);
+        list.push(opt);
+      }
+    }
+    return list;
+  }, [codexStatus?.models]);
+
+  const repoThreads = useMemo(() => threads.filter((t) => Boolean(t?.matchesRepo)), [threads]);
+  const visibleThreads = showAllThreads ? threads : repoThreads.length > 0 ? repoThreads : threads;
+
+  const tagCounts = useMemo(() => {
+    const counts = new Map();
+    for (const item of annotations) {
+      if (statusFilter === 'active' && item.status === 'resolved') continue;
+      if (statusFilter === 'resolved' && item.status !== 'resolved') continue;
+      counts.set(item.tag, (counts.get(item.tag) || 0) + 1);
+    }
+    return counts;
+  }, [annotations, statusFilter]);
+
+  const openCount = useMemo(
+    () => annotations.filter((item) => item.status !== 'resolved').length,
+    [annotations],
+  );
+
+  const filteredAnnotations = useMemo(() => {
+    return annotations.filter((item) => {
+      if (statusFilter === 'active' && item.status === 'resolved') return false;
+      if (statusFilter === 'resolved' && item.status !== 'resolved') return false;
+      if (tagFilter !== 'all' && item.tag !== tagFilter) return false;
+      return true;
+    });
+  }, [annotations, statusFilter, tagFilter]);
+
+  const groupedAnnotations = useMemo(
+    () => groupAnnotationsByFile(filteredAnnotations),
+    [filteredAnnotations],
+  );
+
+  const selectedAnnotations = useMemo(
+    () => annotations.filter((item) => selectedIds.has(item.id)),
+    [annotations, selectedIds],
+  );
+
+  const tabOptions = useMemo(
+    () => [
+      { value: 'queue', label: `标注队列 (${openCount})` },
+      {
+        value: 'session',
+        label: pendingApprovals.length > 0 ? `实时会话 (${pendingApprovals.length})` : '实时会话',
+      },
+      { value: 'threads', label: '项目会话' },
+    ],
+    [openCount, pendingApprovals.length],
+  );
+
+  const toggleSelect = useCallback((id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const selectAllFiltered = useCallback(() => {
+    const ids = filteredAnnotations.filter((item) => item.status !== 'resolved').map((item) => item.id);
+    setSelectedIds((prev) => {
+      const allChecked = ids.length > 0 && ids.every((id) => prev.has(id));
+      const next = new Set(prev);
+      if (allChecked) {
+        for (const id of ids) next.delete(id);
+      } else {
+        for (const id of ids) next.add(id);
+      }
+      return next;
+    });
+  }, [filteredAnnotations]);
+
+  const handleCreateQuickAnnotation = useCallback(() => {
+    if (!currentFilePath) {
+      notify('warning', '请先选择一个文件');
+      return;
+    }
+    const trimmed = quickBody.trim();
+    if (!trimmed) {
+      notify('warning', '请填写标注内容');
+      return;
+    }
+    const item = createAnnotation({
+      filePath: currentFilePath,
+      lineStart: null,
+      lineEnd: null,
+      side: 'file',
+      codeExcerpt: '',
+      tag: quickTag,
+      severity: quickSeverity,
+      action: quickAction,
+      body: trimmed,
+    });
+    const next = [item, ...annotations];
+    onAnnotationsChange?.(next);
+    setQuickBody('');
+    setQuickOpen(false);
+    setSelectedIds((prev) => new Set([...prev, item.id]));
+    notify('success', `已添加文件级标注：${currentFilePath}`);
+  }, [currentFilePath, quickBody, quickTag, quickSeverity, quickAction, annotations, onAnnotationsChange, notify]);
+
+  const startEdit = useCallback((item) => {
+    setEditingId(item.id);
+    setEditingBody(item.body || '');
+  }, []);
+
+  const saveEdit = useCallback((id) => {
+    const next = updateAnnotation(annotations, id, { body: editingBody.trim() });
+    onAnnotationsChange?.(next);
+    setEditingId(null);
+    setEditingBody('');
+  }, [annotations, editingBody, onAnnotationsChange]);
+
+  const handleToggleResolved = useCallback((id) => {
+    const next = toggleAnnotationResolved(annotations, id);
+    onAnnotationsChange?.(next);
+  }, [annotations, onAnnotationsChange]);
+
+  const handleDelete = useCallback((id) => {
+    const next = deleteAnnotation(annotations, id);
+    onAnnotationsChange?.(next);
+    setSelectedIds((prev) => {
+      const copy = new Set(prev);
+      copy.delete(id);
+      return copy;
+    });
+  }, [annotations, onAnnotationsChange]);
+
+  const handleCopyPrompt = useCallback(async () => {
+    if (selectedAnnotations.length === 0) {
+      notify('warning', '请至少勾选一条标注');
+      return;
+    }
+    const prompt = compileTriagePrompt({
+      repo,
+      scopeLabel,
+      annotations: selectedAnnotations,
+      mode: dispatchMode,
+      extraInstructions,
+    });
+    const ok = await copyText(prompt);
+    if (ok) notify('success', `已复制 Prompt（${selectedAnnotations.length} 条标注）`);
+    else notify('danger', '复制 Prompt 失败');
+  }, [selectedAnnotations, repo, scopeLabel, dispatchMode, extraInstructions, notify]);
+
+  const handleDispatch = useCallback(async (openDesktop = false) => {
+    if (selectedAnnotations.length === 0) {
+      notify('warning', '请至少勾选一条标注');
+      return;
+    }
+    if (!repo?.path) {
+      notify('warning', '当前未打开仓库');
+      return;
+    }
+    const modeMeta = getDispatchModeMeta(dispatchMode);
+    const prompt = compileTriagePrompt({
+      repo,
+      scopeLabel,
+      annotations: selectedAnnotations,
+      mode: dispatchMode,
+      extraInstructions,
+    });
+
+    setDispatching(true);
+    setSessionError('');
+    try {
+      const result = await codexClient.dispatch({
+        repoRoot: repo.path,
+        prompt,
+        threadId: targetThreadId || undefined,
+        mode: dispatchMode,
+        model: selectedModel || undefined,
+        sandbox: modeMeta.sandbox,
+        approvalPolicy: modeMeta.approvalPolicy,
+        openDesktop,
+      });
+      const resolvedThreadId = result?.threadId || targetThreadId || '';
+      const ids = selectedAnnotations.map((item) => item.id);
+      const next = markAnnotationsDispatched(annotations, ids, resolvedThreadId);
+      onAnnotationsChange?.(next);
+
+      if (resolvedThreadId) {
+        setActiveThreadId(resolvedThreadId);
+        setTargetThreadId(resolvedThreadId);
+      }
+      if (result?.turnId) {
+        setActiveTurnId(result.turnId);
+        setTurnRunning(true);
+      }
+      setStreamEntries((prev) => [
+        ...prev,
+        {
+          id: `dispatch_${Date.now()}`,
+          key: `dispatch_${Date.now()}`,
+          kind: 'status',
+          title: `已派发 ${ids.length} 条标注（${modeMeta.label}）`,
+          text: resolvedThreadId ? `会话：${resolvedThreadId}` : '',
+        },
+      ]);
+      setActiveTab('session');
+      refreshThreads();
+      if (openDesktop && result?.openedDesktop) {
+        notify('success', '已派发并在 Codex 桌面端打开');
+      } else {
+        notify('success', `已发送 ${ids.length} 条标注到 Codex`);
+      }
+    } catch (error) {
+      const msg = error?.message || '派发到 Codex 失败';
+      setSessionError(msg);
+      notify('danger', msg);
+    } finally {
+      setDispatching(false);
+    }
+  }, [
+    selectedAnnotations,
+    repo,
+    dispatchMode,
+    scopeLabel,
+    extraInstructions,
+    targetThreadId,
+    selectedModel,
+    annotations,
+    onAnnotationsChange,
+    refreshThreads,
+    notify,
+  ]);
+
+  const handleOpenDesktop = useCallback(async (threadId) => {
+    try {
+      await codexClient.openDesktop({
+        threadId: threadId || undefined,
+        repoRoot: repo?.path || undefined,
+      });
+      notify('success', '正在打开 Codex 桌面端…');
+    } catch (error) {
+      notify('danger', error?.message || '打开 Codex 桌面端失败');
+    }
+  }, [repo?.path, notify]);
+
+  const handleRespondApproval = useCallback(async (requestId, decision) => {
+    try {
+      await codexClient.respondApproval({ requestId, decision });
+      setPendingApprovals((prev) => prev.filter((item) => item.requestId !== requestId));
+      const label = decision === 'accept' ? '已允许一次' : decision === 'acceptForSession' ? '已本会话允许' : '已拒绝';
+      notify('info', label);
+    } catch (error) {
+      notify('danger', error?.message || '发送授权决策失败');
+    }
+  }, [notify]);
+
+  const handleInterrupt = useCallback(async () => {
+    if (!activeThreadId) return;
+    try {
+      await codexClient.interrupt({
+        threadId: activeThreadId,
+        turnId: activeTurnId || undefined,
+      });
+      setTurnRunning(false);
+      notify('info', '已请求停止当前回合');
+    } catch (error) {
+      notify('danger', error?.message || '停止失败');
+    }
+  }, [activeThreadId, activeTurnId, notify]);
+
+  const handleSendFollowUp = useCallback(async () => {
+    const text = followUpText.trim();
+    if (!text) return;
+    if (!activeThreadId) {
+      notify('warning', '请先派发或选择一个会话');
+      return;
+    }
+    setSendingFollowUp(true);
+    setSessionError('');
+    try {
+      const result = await codexClient.sendFollowUp({
+        repoRoot: repo?.path,
+        threadId: activeThreadId,
+        text,
+      });
+      setFollowUpText('');
+      if (result?.turnId) {
+        setActiveTurnId(result.turnId);
+        setTurnRunning(true);
+      }
+      setStreamEntries((prev) => [
+        ...prev,
+        {
+          id: `user_${Date.now()}`,
+          key: `user_${Date.now()}`,
+          kind: 'user',
+          title: '追问',
+          text,
+        },
+      ]);
+    } catch (error) {
+      const msg = error?.message || '发送追问失败';
+      setSessionError(msg);
+      notify('danger', msg);
+    } finally {
+      setSendingFollowUp(false);
+    }
+  }, [followUpText, activeThreadId, repo?.path, notify]);
+
+  if (!open) return null;
+
+  const isCodexReady = Boolean(codexStatus?.installed);
+  const statusPillClass = statusLoading
+    ? 'is-checking'
+    : isCodexReady
+      ? 'is-ready'
+      : 'is-missing';
+  const statusLabel = statusLoading
+    ? '检测中…'
+    : isCodexReady
+      ? 'Codex 就绪'
+      : '未检测到 Codex';
+
+  return (
+    <aside className="triage-drawer" aria-label="Codex Review Triage">
+      <header className="triage-header">
+        <div className="triage-header-title">
+          <h3>Codex Review Triage</h3>
+          <span
+            className={`triage-status-pill ${statusPillClass}`}
+            title={codexStatus?.error || codexStatus?.cliPath || ''}
+          >
+            {statusLabel}
+          </span>
+        </div>
+        <div className="triage-header-actions">
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={() => {
+              refreshStatus();
+              refreshThreads();
+            }}
+            disabled={statusLoading}
+            aria-label="刷新 Codex 状态"
+          >
+            刷新
+          </Button>
+          <Button size="xs" variant="quiet" onClick={onClose} aria-label="关闭 Triage 抽屉">
+            关闭
+          </Button>
+        </div>
+      </header>
+
+      <div className="triage-tabs">
+        <Segmented
+          label="Triage 面板视图"
+          options={tabOptions}
+          value={activeTab}
+          onValueChange={setActiveTab}
+        />
+      </div>
+
+      {activeTab === 'queue' ? (
+        <>
+          <div className="triage-body">
+            {fileNotesCount > 0 && onImportFileNotes ? (
+              <div className="triage-import-banner">
+                <span>发现 {fileNotesCount} 条本地文件备注</span>
+                <Button size="xs" variant="secondary" onClick={onImportFileNotes}>
+                  导入 {fileNotesCount} 条文件备注到队列
+                </Button>
+              </div>
+            ) : null}
+
+            <div className="triage-filters">
+              <div className="triage-status-filters">
+                <Segmented
+                  label="标注状态筛选"
+                  options={STATUS_FILTER_OPTIONS}
+                  value={statusFilter}
+                  onValueChange={setStatusFilter}
+                />
+                {filteredAnnotations.some((item) => item.status !== 'resolved') ? (
+                  <Button size="xs" variant="quiet" onClick={selectAllFiltered}>
+                    全选/取消
+                  </Button>
+                ) : null}
+              </div>
+
+              <div className="triage-filter-row" role="group" aria-label="按标签筛选">
+                <button
+                  type="button"
+                  className={`triage-chip ${tagFilter === 'all' ? 'is-active' : ''}`}
+                  onClick={() => setTagFilter('all')}
+                >
+                  全部
+                  <span className="triage-chip-count">
+                    {annotations.filter((item) => {
+                      if (statusFilter === 'active') return item.status !== 'resolved';
+                      if (statusFilter === 'resolved') return item.status === 'resolved';
+                      return true;
+                    }).length}
+                  </span>
+                </button>
+                {TRIAGE_TAGS.map((tag) => (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    title={tag.description}
+                    className={`triage-chip is-tone-${tag.tone} ${tagFilter === tag.id ? 'is-active' : ''}`}
+                    onClick={() => setTagFilter(tagFilter === tag.id ? 'all' : tag.id)}
+                  >
+                    {tag.label}
+                    <span className="triage-chip-count">{tagCounts.get(tag.id) || 0}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="triage-quick-form">
+              <button
+                type="button"
+                className="triage-quick-form-toggle"
+                onClick={() => setQuickOpen((prev) => !prev)}
+                aria-expanded={quickOpen}
+              >
+                <span>{quickOpen ? '▾' : '▸'} 为当前文件添加文件级标注</span>
+                <span className="triage-quick-file">{currentFilePath || '未选择文件'}</span>
+              </button>
+              {quickOpen ? (
+                <div className="triage-quick-form-body">
+                  <div className="triage-quick-meta-row">
+                    <select
+                      className="triage-select"
+                      aria-label="选择标签"
+                      value={quickTag}
+                      onChange={(e) => setQuickTag(e.target.value)}
+                    >
+                      {TRIAGE_TAGS.map((tag) => (
+                        <option key={tag.id} value={tag.id}>{tag.label}</option>
+                      ))}
+                    </select>
+                    <select
+                      className="triage-select"
+                      aria-label="选择严重度"
+                      value={quickSeverity}
+                      onChange={(e) => setQuickSeverity(e.target.value)}
+                    >
+                      {TRIAGE_SEVERITIES.map((sev) => (
+                        <option key={sev.id} value={sev.id}>{sev.label}</option>
+                      ))}
+                    </select>
+                    <select
+                      className="triage-select"
+                      aria-label="选择处理方式"
+                      value={quickAction}
+                      onChange={(e) => setQuickAction(e.target.value)}
+                    >
+                      {TRIAGE_ACTIONS.map((action) => (
+                        <option key={action.id} value={action.id}>{action.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <Textarea
+                    rows={2}
+                    placeholder="填写审查意见（Ctrl+Enter 快速添加）…"
+                    value={quickBody}
+                    onChange={(e) => setQuickBody(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        handleCreateQuickAnnotation();
+                      }
+                    }}
+                  />
+                  <div className="triage-quick-actions">
+                    <Button size="xs" variant="primary" onClick={handleCreateQuickAnnotation}>
+                      添加标注
+                    </Button>
+                    <Button size="xs" variant="quiet" onClick={() => setQuickOpen(false)}>
+                      取消
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            {groupedAnnotations.length === 0 ? (
+              <Empty
+                title="暂无匹配标注"
+                description="在 Diff 行号旁点击 + 或按 C 键快速添加审查标签"
+              />
+            ) : (
+              groupedAnnotations.map((group) => (
+                <section key={group.filePath} className="triage-file-group">
+                  <div className="triage-file-group-header">
+                    <span>{group.filePath}</span>
+                    <Badge tone="neutral">{group.items.length}</Badge>
+                  </div>
+                  {group.items.map((item) => {
+                    const tagMeta = getTagMeta(item.tag);
+                    const sevMeta = getSeverityMeta(item.severity);
+                    const actionMeta = getActionMeta(item.action);
+                    const isSelected = selectedIds.has(item.id);
+                    const isResolved = item.status === 'resolved';
+                    const isDispatched = item.status === 'dispatched';
+                    const isFocused = highlightedId === item.id;
+                    const isEditing = editingId === item.id;
+
+                    return (
+                      <article
+                        key={item.id}
+                        ref={(el) => {
+                          if (el) cardRefs.current.set(item.id, el);
+                          else cardRefs.current.delete(item.id);
+                        }}
+                        className={[
+                          'triage-card',
+                          `is-sev-${sevMeta.id}`,
+                          isSelected ? 'is-selected' : '',
+                          isResolved ? 'is-resolved' : '',
+                          isDispatched ? 'is-dispatched' : '',
+                          isFocused ? 'is-focused' : '',
+                        ].filter(Boolean).join(' ')}
+                      >
+                        <div className="triage-card-top">
+                          <label className="triage-card-check">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              disabled={isResolved}
+                              onChange={() => toggleSelect(item.id)}
+                              aria-label={`选择标注 ${item.id}`}
+                            />
+                          </label>
+                          <div className="triage-card-badges">
+                            <Badge tone={toBadgeTone(tagMeta.tone)} className={`is-tone-${tagMeta.tone}`}>
+                              {tagMeta.label}
+                            </Badge>
+                            <Badge tone={toBadgeTone(sevMeta.tone)} className={`is-tone-${sevMeta.tone}`}>
+                              {sevMeta.label}
+                            </Badge>
+                            <Badge tone="neutral">{actionMeta.label}</Badge>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          className="triage-card-link"
+                          onClick={() => onJumpToAnnotation?.(item)}
+                          title="跳转到对应文件与行号"
+                        >
+                          {formatLineRef(item)}
+                        </button>
+
+                        {item.codeExcerpt ? (
+                          <pre className="triage-excerpt"><code>{item.codeExcerpt}</code></pre>
+                        ) : null}
+
+                        <div className="triage-card-body">
+                          {isEditing ? (
+                            <div className="triage-card-edit">
+                              <Textarea
+                                rows={2}
+                                value={editingBody}
+                                onChange={(e) => setEditingBody(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                    e.preventDefault();
+                                    saveEdit(item.id);
+                                  }
+                                  if (e.key === 'Escape') {
+                                    setEditingId(null);
+                                  }
+                                }}
+                              />
+                              <div className="triage-card-edit-actions">
+                                <Button size="xs" variant="primary" onClick={() => saveEdit(item.id)}>
+                                  保存
+                                </Button>
+                                <Button size="xs" variant="quiet" onClick={() => setEditingId(null)}>
+                                  取消
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <p
+                              className="triage-card-text"
+                              onClick={() => startEdit(item)}
+                              title="点击编辑备注"
+                            >
+                              {item.body || '（点击补充审查意见）'}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="triage-card-actions">
+                          {item.threadId ? (
+                            <button
+                              type="button"
+                              className="triage-thread-pill"
+                              onClick={() => {
+                                setActiveThreadId(item.threadId);
+                                setActiveTab('session');
+                              }}
+                              title="查看关联 Codex 会话"
+                            >
+                              会话 {item.threadId.slice(0, 8)}
+                            </button>
+                          ) : null}
+                          <div className="triage-card-btn-group">
+                            <Button
+                              size="xs"
+                              variant={isResolved ? 'secondary' : 'quiet'}
+                              onClick={() => handleToggleResolved(item.id)}
+                            >
+                              {isResolved ? '重新打开' : '✓ 已解决'}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="quiet"
+                              onClick={() => handleDelete(item.id)}
+                            >
+                              删除
+                            </Button>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </section>
+              ))
+            )}
+          </div>
+
+          <footer className="triage-footer">
+            {!isCodexReady && !statusLoading ? (
+              <Alert tone="warning" title="未检测到本地 Codex CLI">
+                {codexStatus?.error || '仍可复制 Prompt，或确认本机已安装 codex。'}
+              </Alert>
+            ) : null}
+            <div className="triage-footer-grid">
+              <label className="triage-footer-field">
+                <span>执行模式</span>
+                <select
+                  className="triage-select"
+                  value={dispatchMode}
+                  onChange={(e) => setDispatchMode(e.target.value)}
+                >
+                  {DISPATCH_MODES.map((mode) => (
+                    <option key={mode.id} value={mode.id}>{mode.label}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="triage-footer-field">
+                <span>目标会话</span>
+                <select
+                  className="triage-select"
+                  value={targetThreadId}
+                  onChange={(e) => setTargetThreadId(e.target.value)}
+                >
+                  <option value="">+ 新建 Codex 项目会话</option>
+                  {repoThreads.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {(t.preview || t.id).slice(0, 32)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {modelOptions.length > 0 ? (
+                <label className="triage-footer-field">
+                  <span>模型（可选）</span>
+                  <select
+                    className="triage-select"
+                    value={selectedModel}
+                    onChange={(e) => setSelectedModel(e.target.value)}
+                  >
+                    <option value="">默认 ({codexStatus?.defaultModel || 'Codex 配置'})</option>
+                    {modelOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+            </div>
+
+            <div className="triage-footer-extra">
+              <Input
+                value={extraInstructions}
+                onChange={(e) => setExtraInstructions(e.target.value)}
+                placeholder="补充全局要求，如：修完跑一次单测…"
+                aria-label="补充全局要求"
+              />
+            </div>
+
+            <div className="triage-footer-actions">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={dispatching || selectedAnnotations.length === 0 || !isCodexReady}
+                loading={dispatching}
+                onClick={() => handleDispatch(false)}
+              >
+                ⚡ 发送到 Codex ({selectedAnnotations.length})
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={dispatching || selectedAnnotations.length === 0 || !isCodexReady}
+                onClick={() => handleDispatch(true)}
+              >
+                ↗ 派发并在 Codex 桌面端打开
+              </Button>
+              <Button
+                size="xs"
+                variant="quiet"
+                disabled={selectedAnnotations.length === 0}
+                onClick={handleCopyPrompt}
+              >
+                复制 Prompt
+              </Button>
+            </div>
+          </footer>
+        </>
+      ) : null}
+
+      {activeTab === 'session' ? (
+        <div className="triage-session">
+          <div className="triage-session-bar">
+            <div className="triage-session-meta">
+              {turnRunning ? <Spinner size="sm" decorative /> : null}
+              <span>
+                {activeThreadId ? `会话 ${activeThreadId.slice(0, 12)}` : '尚未关联会话'}
+              </span>
+              {turnRunning ? <Badge tone="warning">执行中</Badge> : null}
+            </div>
+            <div className="triage-session-actions">
+              {activeThreadId ? (
+                <Button size="xs" variant="secondary" onClick={() => handleOpenDesktop(activeThreadId)}>
+                  ↗ 在 Codex 桌面端打开此会话
+                </Button>
+              ) : null}
+              {turnRunning ? (
+                <Button size="xs" variant="danger" onClick={handleInterrupt}>
+                  停止
+                </Button>
+              ) : null}
+              <Button size="xs" variant="quiet" onClick={() => onRefreshRepo?.()}>
+                刷新 Diff
+              </Button>
+            </div>
+          </div>
+
+          <div className="triage-body">
+            {pendingApprovals.length > 0 ? (
+              <div className="triage-approval-list">
+                {pendingApprovals.map((req) => (
+                  <div key={req.requestId} className="triage-approval-card" role="alert">
+                    <div className="triage-approval-title">
+                      <Badge tone="warning">
+                        {req.kind === 'file-change' ? '文件修改授权' : req.kind === 'permissions' ? '权限请求' : '命令执行授权'}
+                      </Badge>
+                      <strong>{req.title || '需要你的确认'}</strong>
+                    </div>
+                    {req.detail ? (
+                      <pre className="triage-approval-detail">{String(req.detail)}</pre>
+                    ) : null}
+                    <div className="triage-approval-actions">
+                      <Button
+                        size="xs"
+                        variant="primary"
+                        onClick={() => handleRespondApproval(req.requestId, 'accept')}
+                      >
+                        允许一次
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => handleRespondApproval(req.requestId, 'acceptForSession')}
+                      >
+                        本会话允许
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="danger"
+                        onClick={() => handleRespondApproval(req.requestId, 'decline')}
+                      >
+                        拒绝
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {sessionError ? (
+              <Alert tone="danger" title="会话错误">{sessionError}</Alert>
+            ) : null}
+
+            <div className="triage-stream">
+              {streamEntries.length === 0 ? (
+                <Empty
+                  title="等待 Codex 输出"
+                  description="从「标注队列」派发任务后，推理摘要、回复与变更会在此实时显示"
+                />
+              ) : (
+                streamEntries.map((entry) => {
+                  if (entry.kind === 'reasoning') {
+                    return (
+                      <details key={entry.id} className="triage-stream-entry triage-stream-reasoning">
+                        <summary>{entry.title || '推理摘要'}</summary>
+                        <pre>{entry.text}</pre>
+                      </details>
+                    );
+                  }
+                  if (entry.kind === 'command') {
+                    return (
+                      <details key={entry.id} className="triage-stream-entry triage-stream-command">
+                        <summary>{entry.title || '命令输出'}</summary>
+                        <pre>{entry.text}</pre>
+                      </details>
+                    );
+                  }
+                  if (entry.kind === 'file-change') {
+                    return (
+                      <details key={entry.id} className="triage-stream-entry triage-stream-file-change">
+                        <summary>
+                          <Badge tone="info">变更</Badge> {entry.title}
+                        </summary>
+                        {entry.text ? <pre>{entry.text}</pre> : null}
+                      </details>
+                    );
+                  }
+                  if (entry.kind === 'error') {
+                    return (
+                      <div key={entry.id} className="triage-stream-entry triage-stream-error">
+                        <strong>{entry.title}</strong>
+                        <p>{entry.text}</p>
+                      </div>
+                    );
+                  }
+                  if (entry.kind === 'status' || entry.kind === 'user') {
+                    return (
+                      <div key={entry.id} className={`triage-stream-entry is-${entry.kind}`}>
+                        <strong>{entry.title}</strong>
+                        {entry.text ? <p>{entry.text}</p> : null}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={entry.id} className="triage-stream-entry triage-stream-agent">
+                      <pre>{entry.text}</pre>
+                    </div>
+                  );
+                })
+              )}
+              <div ref={streamEndRef} />
+            </div>
+          </div>
+
+          <div className="triage-composer">
+            <Textarea
+              rows={2}
+              value={followUpText}
+              onChange={(e) => setFollowUpText(e.target.value)}
+              placeholder="输入追问或补充指示…（Ctrl+Enter 发送）"
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  handleSendFollowUp();
+                }
+              }}
+            />
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={!activeThreadId || !followUpText.trim() || sendingFollowUp}
+              loading={sendingFollowUp}
+              onClick={handleSendFollowUp}
+            >
+              发送
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {activeTab === 'threads' ? (
+        <div className="triage-threads">
+          <div className="triage-threads-toolbar">
+            <span>
+              {repoThreads.length > 0 && !showAllThreads
+                ? `当前仓库会话 (${repoThreads.length})`
+                : `最近会话 (${visibleThreads.length})`}
+            </span>
+            <div className="triage-threads-toolbar-actions">
+              <Button
+                size="xs"
+                variant="quiet"
+                onClick={() => setShowAllThreads((prev) => !prev)}
+              >
+                {showAllThreads ? '仅看当前仓库' : '显示全部'}
+              </Button>
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={threadsLoading}
+                onClick={refreshThreads}
+              >
+                刷新
+              </Button>
+            </div>
+          </div>
+
+          <div className="triage-body">
+            {threadsLoading ? (
+              <div className="triage-loading-row">
+                <Spinner size="sm" label="加载会话…" />
+              </div>
+            ) : visibleThreads.length === 0 ? (
+              <Empty
+                title="暂无 Codex 会话"
+                description="派发一条标注后会自动创建并关联到当前仓库"
+              />
+            ) : (
+              visibleThreads.map((thread) => {
+                const isTarget = targetThreadId === thread.id;
+                return (
+                  <article
+                    key={thread.id}
+                    className={[
+                      'triage-thread-card',
+                      thread.matchesRepo ? 'is-repo-match' : '',
+                      isTarget ? 'is-target' : '',
+                    ].filter(Boolean).join(' ')}
+                  >
+                    <div className="triage-thread-head">
+                      <div className="triage-thread-badges">
+                        {thread.matchesRepo ? <Badge tone="success">当前仓库</Badge> : null}
+                        {isTarget ? <Badge tone="info">派发目标</Badge> : null}
+                      </div>
+                      <span className="triage-thread-time">
+                        {formatRelativeTime(thread.updatedAt || thread.recencyAt)}
+                      </span>
+                    </div>
+                    <p className="triage-thread-preview">
+                      {thread.preview || `会话 ${thread.id}`}
+                    </p>
+                    {thread.cwd ? (
+                      <div className="triage-thread-cwd" title={thread.cwd}>{thread.cwd}</div>
+                    ) : null}
+                    <div className="triage-thread-actions">
+                      <Button
+                        size="xs"
+                        variant={isTarget ? 'primary' : 'secondary'}
+                        onClick={() => {
+                          setTargetThreadId(thread.id);
+                          notify('info', '已设为派发目标会话');
+                        }}
+                      >
+                        设为派发目标
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="quiet"
+                        onClick={() => {
+                          setActiveThreadId(thread.id);
+                          setTargetThreadId(thread.id);
+                          setActiveTab('session');
+                        }}
+                      >
+                        查看/追问
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="quiet"
+                        onClick={() => handleOpenDesktop(thread.id)}
+                      >
+                        桌面端打开 ↗
+                      </Button>
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        </div>
+      ) : null}
+    </aside>
+  );
+}
+
+export default CodexTriageDrawer;

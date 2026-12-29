@@ -11,11 +11,18 @@ import { Theme } from 'wild-ui/components/theme';
 import 'wild-ui/styles.css';
 import './style.css';
 import { CommandPalette } from './components/CommandPalette.jsx';
+import { CodexTriageDrawer } from './components/CodexTriageDrawer.jsx';
 import { FileTreePanel } from './components/FileTreePanel.jsx';
 import IdeaDiffViewer from './components/IdeaDiffViewer.jsx';
 import MediaFileViewer from './components/MediaFileViewer.jsx';
 import { ReviewNotesDrawer } from './components/ReviewNotesDrawer.jsx';
+import { codexClient } from './lib/codex-client.js';
 import { canChooseRepository, gitClient } from './lib/git-client.js';
+import {
+  createAnnotation,
+  loadAnnotations,
+  saveAnnotations,
+} from './lib/review-triage.js';
 
 const THEME_STORAGE_KEY = 'git-review-lite:theme';
 const SIDEBAR_STORAGE_KEY = 'git-review-lite:sidebar-open';
@@ -302,6 +309,11 @@ function App() {
   const [notedPaths, setNotedPaths] = useState(() => new Set());
   const [note, setNote] = useState('');
 
+  // Codex Review Triage queue & drawer state
+  const [triageOpen, setTriageOpen] = useState(false);
+  const [focusAnnotationId, setFocusAnnotationId] = useState(null);
+  const [annotations, setAnnotations] = useState([]);
+
   const diffRequestIdRef = useRef(0);
   const fileRequestIdRef = useRef(0);
   const commitFilesRequestIdRef = useRef(0);
@@ -502,6 +514,66 @@ function App() {
     }
     setNote(safeGet(noteStorageKey(repo, selectedPath)) || '');
   }, [repo, selectedPath]);
+
+  // Keep Triage annotations synchronized whenever repo changes
+  useEffect(() => {
+    if (!repo?.path) {
+      setAnnotations([]);
+      return;
+    }
+    setAnnotations(loadAnnotations(repo.path));
+  }, [repo?.path]);
+
+  const handleAnnotationsChange = useCallback(
+    nextItems => {
+      const safeNext = Array.isArray(nextItems) ? nextItems : [];
+      setAnnotations(safeNext);
+      if (repo?.path) saveAnnotations(repo.path, safeNext);
+    },
+    [repo?.path]
+  );
+
+  const handleAddAnnotation = useCallback(
+    fields => {
+      const created = createAnnotation(fields);
+      setAnnotations(prev => {
+        const next = [created, ...prev];
+        if (repo?.path) saveAnnotations(repo.path, next);
+        return next;
+      });
+      return created;
+    },
+    [repo?.path]
+  );
+
+  const handleOpenTriage = useCallback((annId = null) => {
+    setFocusAnnotationId(annId || null);
+    setTriageOpen(true);
+  }, []);
+
+  const currentFileAnnotations = useMemo(() => {
+    if (!selectedPath || !annotations.length) return [];
+    return annotations.filter(item => item.filePath === selectedPath);
+  }, [annotations, selectedPath]);
+
+  const openAnnotationCounts = useMemo(() => {
+    const map = new Map();
+    for (const item of annotations) {
+      if (!item?.filePath || item.status === 'resolved') continue;
+      map.set(item.filePath, (map.get(item.filePath) || 0) + 1);
+    }
+    return map;
+  }, [annotations]);
+
+  const totalOpenAnnotations = useMemo(() => {
+    let count = 0;
+    for (const item of annotations) {
+      if (item?.status !== 'resolved') count += 1;
+    }
+    return count;
+  }, [annotations]);
+
+  const fileNotesCount = notedPaths.size;
 
   // Reactively ensure the active viewer has fresh data for selectedPath
   useEffect(() => {
@@ -1155,6 +1227,13 @@ function App() {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setPaletteOpen(v => !v);
+      } else if (
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === 'a'
+      ) {
+        event.preventDefault();
+        setTriageOpen(v => !v);
       }
     };
     window.addEventListener('keydown', onGlobalKey);
@@ -1267,6 +1346,116 @@ function App() {
     },
     [repo, selectedPath]
   );
+
+  const handleJumpToAnnotation = useCallback(
+    item => {
+      if (!item?.filePath) return;
+      const targetPath = item.filePath;
+      const inUnstaged = workingGroups.unstaged.find(c => c.path === targetPath);
+      const inStaged = workingGroups.staged.find(c => c.path === targetPath);
+      const inActiveCommit = selectedCommitFiles.find(c => c.path === targetPath);
+      if (inUnstaged) {
+        setScope({
+          mode: inUnstaged.untracked || inUnstaged.conflict ? 'working' : 'unstaged',
+          commit: '',
+        });
+        setSidebarTab('changes');
+        setViewerOverride('diff');
+      } else if (inStaged) {
+        setScope({ mode: 'staged', commit: '' });
+        setSidebarTab('changes');
+        setViewerOverride('diff');
+      } else if (inActiveCommit && selectedCommitHash) {
+        setScope({ mode: 'commit', commit: selectedCommitHash });
+        setSidebarTab('history');
+        setViewerOverride('diff');
+      } else {
+        setSidebarTab('files');
+        setViewerOverride('preview');
+      }
+      setSelectedPath(targetPath);
+    },
+    [selectedCommitFiles, selectedCommitHash, workingGroups.staged, workingGroups.unstaged]
+  );
+
+  const handlePromoteNoteToTriage = useCallback(
+    (filePath, noteText) => {
+      const targetPath = filePath || selectedPath;
+      const body = String(noteText || note || '').trim();
+      if (!targetPath || !body) return;
+      const created = handleAddAnnotation({
+        filePath: targetPath,
+        lineStart: null,
+        lineEnd: null,
+        side: 'right',
+        codeExcerpt: '',
+        tag: 'question',
+        severity: 'minor',
+        action: 'triage',
+        body,
+      });
+      handleOpenTriage(created?.id || null);
+      showNotice('success', `已将 ${targetPath} 的备注转为 Triage 标签`);
+    },
+    [handleAddAnnotation, handleOpenTriage, note, selectedPath, showNotice]
+  );
+
+  const handleImportFileNotes = useCallback(() => {
+    if (!repo?.path || notedPaths.size === 0) return;
+    const existingKeys = new Set(
+      annotations.map(a => `${a.filePath}::${String(a.body || '').trim()}`)
+    );
+    const additions = [];
+    for (const filePath of notedPaths) {
+      const raw = safeGet(noteStorageKey(repo, filePath));
+      const trimmed = String(raw || '').trim();
+      if (!trimmed) continue;
+      const key = `${filePath}::${trimmed}`;
+      if (existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      additions.push(
+        createAnnotation({
+          filePath,
+          lineStart: null,
+          lineEnd: null,
+          side: 'right',
+          codeExcerpt: '',
+          tag: 'question',
+          severity: 'minor',
+          action: 'triage',
+          body: trimmed,
+        })
+      );
+    }
+    if (additions.length === 0) {
+      showNotice('info', '所有文件备注已在 Triage 队列中，无新增导入');
+      return;
+    }
+    handleAnnotationsChange([...additions, ...annotations]);
+    showNotice('success', `已导入 ${additions.length} 条文件备注到 Triage 队列`);
+  }, [annotations, handleAnnotationsChange, notedPaths, repo, showNotice]);
+
+  const handleRefreshCodex = useCallback(async () => {
+    try {
+      const st = await codexClient.status();
+      if (st?.installed) {
+        const extra = st.defaultModel || st.version || '';
+        showNotice('success', extra ? `Codex 就绪 · ${extra}` : 'Codex 就绪');
+      } else {
+        showNotice('warning', st?.error || '未检测到本地 Codex CLI');
+      }
+    } catch (error) {
+      showNotice('danger', `检测 Codex 状态失败：${formatError(error)}`);
+    }
+  }, [showNotice]);
+
+  const handleAnnotateCurrentFile = useCallback(() => {
+    if (!selectedPath) {
+      showNotice('info', '请先选择一个文件');
+      return;
+    }
+    handleOpenTriage(null);
+  }, [handleOpenTriage, selectedPath, showNotice]);
 
   const resolveMediaUrl = useCallback(
     target => resolveRepoRelativePath(selectedPath, target),
@@ -1537,6 +1726,19 @@ function App() {
             <div className="top-actions">
               <Button
                 size="sm"
+                variant={triageOpen ? 'primary' : 'secondary'}
+                className="topbar-triage-btn"
+                aria-pressed={triageOpen}
+                onClick={() => setTriageOpen(v => !v)}
+                title="打开 / 收起 Codex Review Triage 队列 (Ctrl/Cmd + Shift + A)"
+              >
+                <span>⚡ Codex Triage</span>
+                {totalOpenAnnotations > 0 ? (
+                  <span className="triage-count-pill">{totalOpenAnnotations}</span>
+                ) : null}
+              </Button>
+              <Button
+                size="sm"
                 variant="secondary"
                 onClick={() => setPaletteOpen(true)}
                 title="打开全局命令面板 (Ctrl/Cmd + K)"
@@ -1590,7 +1792,13 @@ function App() {
             </div>
           ) : null}
 
-          <main className={'workspace' + (sidebarOpen ? '' : ' is-sidebar-collapsed')}>
+          <main
+            className={
+              'workspace' +
+              (sidebarOpen ? '' : ' is-sidebar-collapsed') +
+              (triageOpen ? ' is-triage-open' : '')
+            }
+          >
             {sidebarOpen ? (
               <FileTreePanel
                 sidebarTab={sidebarTab}
@@ -1622,6 +1830,7 @@ function App() {
                 selectedScopeMode={scope.mode}
                 reviewed={reviewed}
                 notedPaths={notedPaths}
+                annotationCounts={openAnnotationCounts}
                 repo={repo}
                 onSelect={handleSelectFile}
                 onCollapse={() => setSidebarOpen(false)}
@@ -1727,6 +1936,9 @@ function App() {
                     hunkBusy={gitBusy}
                     onStageHunk={handleStageHunk}
                     onUnstageHunk={handleUnstageHunk}
+                    annotations={currentFileAnnotations}
+                    onAddAnnotation={handleAddAnnotation}
+                    onOpenTriage={handleOpenTriage}
                   />
                 )}
               </Card>
@@ -1737,8 +1949,25 @@ function App() {
                 note={note}
                 onChange={handleNoteChange}
                 onClose={() => setNotesOpen(false)}
+                onPromoteToTriage={handlePromoteNoteToTriage}
               />
             </section>
+
+            <CodexTriageDrawer
+              open={triageOpen}
+              onClose={() => setTriageOpen(false)}
+              repo={repo}
+              scopeLabel={scopeLabel}
+              currentFilePath={selectedPath}
+              annotations={annotations}
+              onAnnotationsChange={handleAnnotationsChange}
+              focusAnnotationId={focusAnnotationId}
+              onJumpToAnnotation={handleJumpToAnnotation}
+              onRefreshRepo={handleRefresh}
+              fileNotesCount={fileNotesCount}
+              onImportFileNotes={handleImportFileNotes}
+              onNotify={showNotice}
+            />
           </main>
 
           <footer className="statusbar">
@@ -1786,6 +2015,9 @@ function App() {
             onRefresh={handleRefresh}
             onStageAll={workingGroups.unstaged.length > 0 ? handleStageAll : undefined}
             onToggleSidebar={() => setSidebarOpen(value => !value)}
+            onOpenTriage={() => handleOpenTriage(null)}
+            onRefreshCodex={handleRefreshCodex}
+            onAnnotateCurrentFile={selectedPath ? handleAnnotateCurrentFile : undefined}
           />
 
           <AlertDialog.Root

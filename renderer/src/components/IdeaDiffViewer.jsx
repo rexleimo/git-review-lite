@@ -1154,8 +1154,41 @@ export default function IdeaDiffViewer({
       setLeftBridgeShapes([]);
       setRightBridgeShapes([]);
       setRulerMarkers([]);
+      setAnnotationRulerMarkers([]);
       return;
     }
+
+    const computeAnnMarkers = (paneEl, fallbackTotalLines) => {
+      if (!paneEl || !Array.isArray(annotations) || annotations.length === 0) {
+        return [];
+      }
+      const total = Math.max(1, paneEl.scrollHeight);
+      const out = [];
+      for (const ann of annotations) {
+        if (!ann || ann.lineStart == null) continue;
+        const ln = Math.max(1, Number(ann.lineStart));
+        const el = paneEl.querySelector(`[data-line-number="${ln}"]`);
+        let topPct = 0;
+        if (el) {
+          topPct = (el.offsetTop / total) * 100;
+        } else if (fallbackTotalLines > 0) {
+          topPct = ((ln - 1) / fallbackTotalLines) * 100;
+        } else {
+          continue;
+        }
+        const tagMeta = getTagMeta(ann.tag);
+        const sevMeta = getSeverityMeta(ann.severity);
+        out.push({
+          id: ann.id,
+          severity: ann.severity || 'major',
+          tag: ann.tag || 'fix',
+          status: ann.status || 'open',
+          top: clamp(topPct, 0, 99),
+          title: `[${tagMeta.label}/${sevMeta.label}] L${ln}: ${ann.body || ''}`,
+        });
+      }
+      return out;
+    };
 
     if (viewMode === 'three-way') {
       const lBridge = leftBridgeRef.current;
@@ -1336,6 +1369,12 @@ export default function IdeaDiffViewer({
           });
         }
         setRulerMarkers(markers);
+        setAnnotationRulerMarkers(
+          computeAnnMarkers(
+            rightPaneRef.current || refPane,
+            assembled.totalResultLines || 0
+          )
+        );
         setViewportThumb({
           top: (refPane.scrollTop / total) * 100,
           height: clamp((refPane.clientHeight / total) * 100, 4, 100),
@@ -1418,6 +1457,7 @@ export default function IdeaDiffViewer({
           });
         }
         setRulerMarkers(markers);
+        setAnnotationRulerMarkers(computeAnnMarkers(refPane, 0));
         setViewportThumb({
           top: (refPane.scrollTop / total) * 100,
           height: clamp((refPane.clientHeight / total) * 100, 4, 100),
@@ -1444,13 +1484,14 @@ export default function IdeaDiffViewer({
           });
         }
         setRulerMarkers(markers);
+        setAnnotationRulerMarkers(computeAnnMarkers(pane, 0));
         setViewportThumb({
           top: (pane.scrollTop / total) * 100,
           height: clamp((pane.clientHeight / total) * 100, 4, 100),
         });
       }
     }
-  }, [diff, viewMode, changeBlocks, assembled.byId]);
+  }, [diff, viewMode, changeBlocks, assembled.byId, assembled.totalResultLines, annotations]);
 
   const scheduleMeasure = useCallback(() => {
     if (measureRafRef.current) return;
@@ -1714,6 +1755,12 @@ export default function IdeaDiffViewer({
 
   useEffect(() => {
     const onKeyDown = (e) => {
+      if (e.key === 'Escape' && quickAnnotate) {
+        e.preventDefault();
+        setQuickAnnotate(null);
+        return;
+      }
+
       if (e.key === 'Escape' && findOpen) {
         e.preventDefault();
         setFindOpen(false);
@@ -1727,6 +1774,21 @@ export default function IdeaDiffViewer({
       }
 
       if (isEditableTarget(e.target)) return;
+
+      if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'c' &&
+        onAddAnnotation &&
+        diff &&
+        !diff.binary
+      ) {
+        e.preventDefault();
+        openQuickAnnotateForActiveBlock();
+        return;
+      }
 
       if (
         viewMode === 'three-way' &&
@@ -1753,7 +1815,18 @@ export default function IdeaDiffViewer({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [findOpen, viewMode, jumpChange, openFind, handleUndo, handleRedo]);
+  }, [
+    findOpen,
+    quickAnnotate,
+    viewMode,
+    jumpChange,
+    openFind,
+    handleUndo,
+    handleRedo,
+    onAddAnnotation,
+    diff,
+    openQuickAnnotateForActiveBlock,
+  ]);
 
   const handleRulerClick = useCallback(
     (e) => {
@@ -2126,18 +2199,63 @@ export default function IdeaDiffViewer({
         )
       ) : null;
 
-    const showGutter = showLineNumbers || controls != null;
+    const showGutter = showLineNumbers || controls != null || Boolean(onAddAnnotation);
+    const lineAnns = getLineAnnotations(side, line.number);
+    const hasLineAnns = lineAnns.length > 0;
+    const firstAnn = hasLineAnns ? lineAnns[0] : null;
+    const firstAnnTag = firstAnn ? getTagMeta(firstAnn.tag) : null;
+    const hasGutterControls = controls != null;
+    const annTrigger = onAddAnnotation ? (
+      hasLineAnns ? (
+        <button
+          type="button"
+          className={`diff-line-ann-badge is-${side}${hasGutterControls ? ' has-controls' : ''} is-tone-${firstAnnTag.tone || 'warning'}`}
+          title={lineAnns
+            .map((a) => `[${getTagMeta(a.tag).label}/${getSeverityMeta(a.severity).label}] ${a.body || '(无说明)'}`)
+            .join('\n')}
+          aria-label={`查看第 ${line.number} 行标注 (${lineAnns.length} 条)`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenTriage?.(firstAnn.id);
+          }}
+        >
+          {lineAnns.length > 1 ? lineAnns.length : '●'}
+        </button>
+      ) : (
+        <button
+          type="button"
+          className={`diff-line-annotate-btn is-${side}${hasGutterControls ? ' has-controls' : ''}`}
+          title={`标注第 ${line.number} 行 (发送到 Codex Triage)`}
+          aria-label={`标注第 ${line.number} 行`}
+          onClick={(e) => {
+            e.stopPropagation();
+            const linesArr = side === 'left' ? block.leftLines : block.rightLines;
+            openQuickAnnotate({
+              filePath: diff?.path || '',
+              lineStart: line.number,
+              lineEnd: line.number,
+              side,
+              codeExcerpt: buildCodeExcerpt(linesArr, idx),
+              anchorEvent: e,
+            });
+          }}
+        >
+          +
+        </button>
+      )
+    ) : null;
 
     if (side === 'left') {
       return (
         <div
           key={`${block.id}-${side}-${line.number}`}
-          className={lineClasses}
+          className={`${lineClasses}${hasLineAnns ? ' has-annotation' : ''}`}
           data-line-number={line.number}
         >
           {codeNode}
           {showGutter && (
             <div className="diff-gutter diff-gutter-mirror-right">
+              {annTrigger}
               {controls}
               {showLineNumbers && (
                 <span className="diff-ln diff-ln-left">{line.number}</span>
@@ -2151,7 +2269,7 @@ export default function IdeaDiffViewer({
     return (
       <div
         key={`${block.id}-${side}-${line.number}`}
-        className={lineClasses}
+        className={`${lineClasses}${hasLineAnns ? ' has-annotation' : ''}`}
         data-line-number={line.number}
       >
         {showGutter && (
@@ -2160,6 +2278,7 @@ export default function IdeaDiffViewer({
               <span className="diff-ln diff-ln-right">{line.number}</span>
             )}
             {controls}
+            {annTrigger}
           </div>
         )}
         {blameNode}
@@ -2548,6 +2667,52 @@ export default function IdeaDiffViewer({
 
   // Render helper for unified diff view
   const renderUnifiedBlocks = () => {
+    const renderUnifiedAnnTrigger = (side, lineNumber, linesArr, idx) => {
+      if (!onAddAnnotation || lineNumber == null) return null;
+      const lineAnns = getLineAnnotations(side, lineNumber);
+      if (lineAnns.length > 0) {
+        const firstAnn = lineAnns[0];
+        const firstAnnTag = getTagMeta(firstAnn.tag);
+        return (
+          <button
+            type="button"
+            className={`diff-line-ann-badge is-unified is-tone-${firstAnnTag.tone || 'warning'}`}
+            title={lineAnns
+              .map((a) => `[${getTagMeta(a.tag).label}/${getSeverityMeta(a.severity).label}] ${a.body || '(无说明)'}`)
+              .join('\n')}
+            aria-label={`查看第 ${lineNumber} 行标注 (${lineAnns.length} 条)`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenTriage?.(firstAnn.id);
+            }}
+          >
+            {lineAnns.length > 1 ? lineAnns.length : '●'}
+          </button>
+        );
+      }
+      return (
+        <button
+          type="button"
+          className="diff-line-annotate-btn is-unified"
+          title={`标注第 ${lineNumber} 行 (发送到 Codex Triage)`}
+          aria-label={`标注第 ${lineNumber} 行`}
+          onClick={(e) => {
+            e.stopPropagation();
+            openQuickAnnotate({
+              filePath: diff?.path || '',
+              lineStart: lineNumber,
+              lineEnd: lineNumber,
+              side,
+              codeExcerpt: buildCodeExcerpt(linesArr, idx),
+              anchorEvent: e,
+            });
+          }}
+        >
+          +
+        </button>
+      );
+    };
+
     return displayBlocks.map((block) => {
       if (block.type === 'fold') {
         return (
@@ -2598,6 +2763,9 @@ export default function IdeaDiffViewer({
             hasMatch && activeMatch && lineMatches.some((m) => m.id === activeMatch.id)
           );
 
+          const uLineNum = rLine ? rLine.number : lLine?.number ?? null;
+          const uSide = rLine ? 'right' : 'left';
+          const uHasAnn = uLineNum != null && getLineAnnotations(uSide, uLineNum).length > 0;
           rows.push(
             <div
               key={`u-eq-${block.id}-${i}`}
@@ -2607,18 +2775,30 @@ export default function IdeaDiffViewer({
                 wrapLines ? 'is-wrap' : '',
                 hasMatch ? 'is-search-match' : '',
                 hasActiveMatch ? 'is-active-match' : '',
+                uHasAnn ? 'has-annotation' : '',
               ]
                 .filter(Boolean)
                 .join(' ')}
+              data-line-number={uLineNum ?? undefined}
             >
-              {showLineNumbers && (
-                <div className="diff-gutter" aria-hidden="true">
-                  <span className="diff-ln diff-ln-left">
-                    {lLine ? lLine.number : ''}
-                  </span>
-                  <span className="diff-ln diff-ln-right">
-                    {rLine ? rLine.number : ''}
-                  </span>
+              {(showLineNumbers || onAddAnnotation) && (
+                <div className="diff-gutter">
+                  {showLineNumbers && (
+                    <>
+                      <span className="diff-ln diff-ln-left">
+                        {lLine ? lLine.number : ''}
+                      </span>
+                      <span className="diff-ln diff-ln-right">
+                        {rLine ? rLine.number : ''}
+                      </span>
+                    </>
+                  )}
+                  {renderUnifiedAnnTrigger(
+                    uSide,
+                    uLineNum,
+                    rLine ? block.rightLines : block.leftLines,
+                    i
+                  )}
                 </div>
               )}
               <span className="diff-sign" aria-hidden="true">
@@ -2648,6 +2828,7 @@ export default function IdeaDiffViewer({
             hasMatch && activeMatch && lineMatches.some((m) => m.id === activeMatch.id)
           );
 
+          const lHasAnn = getLineAnnotations('left', line.number).length > 0;
           rows.push(
             <div
               key={`u-l-${block.id}-${line.number}`}
@@ -2657,14 +2838,21 @@ export default function IdeaDiffViewer({
                 wrapLines ? 'is-wrap' : '',
                 hasMatch ? 'is-search-match' : '',
                 hasActiveMatch ? 'is-active-match' : '',
+                lHasAnn ? 'has-annotation' : '',
               ]
                 .filter(Boolean)
                 .join(' ')}
+              data-line-number={line.number}
             >
-              {showLineNumbers && (
-                <div className="diff-gutter" aria-hidden="true">
-                  <span className="diff-ln diff-ln-left">{line.number}</span>
-                  <span className="diff-ln diff-ln-right" />
+              {(showLineNumbers || onAddAnnotation) && (
+                <div className="diff-gutter">
+                  {showLineNumbers && (
+                    <>
+                      <span className="diff-ln diff-ln-left">{line.number}</span>
+                      <span className="diff-ln diff-ln-right" />
+                    </>
+                  )}
+                  {renderUnifiedAnnTrigger('left', line.number, block.leftLines, idx)}
                 </div>
               )}
               <span className="diff-sign diff-sign-del" aria-hidden="true">
@@ -2696,6 +2884,7 @@ export default function IdeaDiffViewer({
             hasMatch && activeMatch && lineMatches.some((m) => m.id === activeMatch.id)
           );
 
+          const rHasAnn = getLineAnnotations('right', line.number).length > 0;
           rows.push(
             <div
               key={`u-r-${block.id}-${line.number}`}
@@ -2705,14 +2894,21 @@ export default function IdeaDiffViewer({
                 wrapLines ? 'is-wrap' : '',
                 hasMatch ? 'is-search-match' : '',
                 hasActiveMatch ? 'is-active-match' : '',
+                rHasAnn ? 'has-annotation' : '',
               ]
                 .filter(Boolean)
                 .join(' ')}
+              data-line-number={line.number}
             >
-              {showLineNumbers && (
-                <div className="diff-gutter" aria-hidden="true">
-                  <span className="diff-ln diff-ln-left" />
-                  <span className="diff-ln diff-ln-right">{line.number}</span>
+              {(showLineNumbers || onAddAnnotation) && (
+                <div className="diff-gutter">
+                  {showLineNumbers && (
+                    <>
+                      <span className="diff-ln diff-ln-left" />
+                      <span className="diff-ln diff-ln-right">{line.number}</span>
+                    </>
+                  )}
+                  {renderUnifiedAnnTrigger('right', line.number, block.rightLines, idx)}
                 </div>
               )}
               <span className="diff-sign diff-sign-add" aria-hidden="true">
@@ -3067,6 +3263,19 @@ export default function IdeaDiffViewer({
                 <Badge tone="success">已处理 ✓</Badge>
               )}
             </>
+          )}
+
+          {onAddAnnotation && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="diff-annotate-toolbar-btn"
+              disabled={!diff || diff.binary}
+              onClick={openQuickAnnotateForActiveBlock}
+              title="标注当前变更块并加入 Codex Triage 队列 (C)"
+            >
+              + 标注
+            </Button>
           )}
 
           {onToggleNotes && (
@@ -3821,6 +4030,18 @@ export default function IdeaDiffViewer({
                 />
               );
             })}
+            {annotationRulerMarkers.map((am) => (
+              <div
+                key={`ann-${am.id}`}
+                className={`diff-ruler-marker is-annotation is-sev-${am.severity}${am.status === 'resolved' ? ' is-resolved' : ''}`}
+                style={{ top: `${am.top}%` }}
+                title={am.title}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenTriage?.(am.id);
+                }}
+              />
+            ))}
             <div
               className="diff-ruler-viewport"
               style={{
@@ -3836,6 +4057,121 @@ export default function IdeaDiffViewer({
     );
   };
 
+  const renderQuickAnnotateCard = () => {
+    if (!quickAnnotate) return null;
+    const style =
+      quickAnnotate.anchorLeft != null
+        ? { top: `${quickAnnotate.anchorTop}px`, left: `${quickAnnotate.anchorLeft}px` }
+        : { top: `${quickAnnotate.anchorTop}px`, left: '50%', transform: 'translateX(-50%)' };
+    return (
+      <div
+        className="diff-quick-annotate-card"
+        style={style}
+        role="dialog"
+        aria-label="快速添加 Triage 标注"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            setQuickAnnotate(null);
+          } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+            e.preventDefault();
+            submitQuickAnnotate(false);
+          }
+        }}
+      >
+        <div className="diff-qa-header">
+          <span className="diff-qa-ref" title={formatQuickLineRange(quickAnnotate)}>
+            ⚡ {formatQuickLineRange(quickAnnotate)}
+          </span>
+          <button
+            type="button"
+            className="diff-qa-close"
+            aria-label="关闭快速标注"
+            onClick={() => setQuickAnnotate(null)}
+          >
+            ×
+          </button>
+        </div>
+
+        {quickAnnotate.codeExcerpt ? (
+          <pre className="diff-qa-excerpt">{quickAnnotate.codeExcerpt}</pre>
+        ) : null}
+
+        <div className="diff-qa-group">
+          <span className="diff-qa-label">标签</span>
+          <div className="diff-qa-chips">
+            {TRIAGE_TAGS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={`diff-qa-chip is-tone-${t.tone}${quickAnnotate.tag === t.id ? ' is-selected' : ''}`}
+                onClick={() => setQuickAnnotate((prev) => ({ ...prev, tag: t.id }))}
+                title={t.description}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="diff-qa-row">
+          <div className="diff-qa-group">
+            <span className="diff-qa-label">严重度</span>
+            <div className="diff-qa-chips">
+              {TRIAGE_SEVERITIES.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`diff-qa-chip is-tone-${s.tone}${quickAnnotate.severity === s.id ? ' is-selected' : ''}`}
+                  onClick={() => setQuickAnnotate((prev) => ({ ...prev, severity: s.id }))}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="diff-qa-group">
+          <span className="diff-qa-label">动作</span>
+          <div className="diff-qa-chips">
+            {TRIAGE_ACTIONS.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                className={`diff-qa-chip${quickAnnotate.action === a.id ? ' is-selected' : ''}`}
+                onClick={() => setQuickAnnotate((prev) => ({ ...prev, action: a.id }))}
+              >
+                {a.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <textarea
+          ref={quickAnnotateTextareaRef}
+          className="diff-qa-textarea"
+          rows={3}
+          value={quickAnnotate.body}
+          placeholder="描述问题、期望修复方式或上下文… (Ctrl/Cmd+Enter 快速保存)"
+          onChange={(e) => setQuickAnnotate((prev) => ({ ...prev, body: e.target.value }))}
+        />
+
+        <div className="diff-qa-footer">
+          <Button size="xs" variant="secondary" onClick={() => setQuickAnnotate(null)}>
+            取消
+          </Button>
+          <Button size="xs" variant="secondary" onClick={() => submitQuickAnnotate(true)}>
+            保存并打开 Triage
+          </Button>
+          <Button size="xs" variant="primary" onClick={() => submitQuickAnnotate(false)}>
+            保存标注
+          </Button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <section
       ref={viewerRef}
@@ -3845,6 +4181,7 @@ export default function IdeaDiffViewer({
       {renderToolbar()}
       {renderFindBar()}
       {renderContent()}
+      {renderQuickAnnotateCard()}
     </section>
   );
 }
