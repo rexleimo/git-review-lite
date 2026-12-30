@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-let appVersion = '0.5.1';
+let appVersion = '0.5.2';
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
   if (typeof pkg?.version === 'string' && pkg.version.trim()) {

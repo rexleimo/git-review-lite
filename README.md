@@ -8,7 +8,7 @@ Built with Electron, React, and **Wild UI** (`recipe="product"`, `wildness="wild
 
 ## Why GitReviewLite?
 
-| Dimension | GitReviewLite (`v0.5.1`) | IDEs & Code Editors | Terminal & AI Chat |
+| Dimension | GitReviewLite (`v0.5.2`) | IDEs & Code Editors | Terminal & AI Chat |
 | --- | --- | --- | --- |
 | **Core Focus** | Pure review desk (zero accidental edits) | Full editing, indexing & LSP | Text scrolling & chat snippets |
 | **Diff Craft** | Default 3-column curved ribbons, bidirectional `»` / `«` / `×` & undo stack | Mostly side-by-side or unified diff | Plain line-by-line output |
