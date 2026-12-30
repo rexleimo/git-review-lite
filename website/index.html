@@ -5,16 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GitReviewLite: 为 AI 编程时代打造的狂野三栏审查台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='1' y='1' width='30' height='30' fill='%23FFD43B' stroke='%23141412' stroke-width='2.5'/%3E%3Ctext x='16' y='21' font-family='sans-serif' font-size='13' font-weight='900' text-anchor='middle' fill='%23141412'%3EGR%3C/text%3E%3C/svg%3E">
-  <meta name="description" content="Codex 与 Claude 改完十几个文件后，用 JetBrains IDEA 风格三栏 Diff、GitHub Desktop 常规 Git 节奏和多格式直览器一次看清全部产物。">
+  <meta name="description" content="Codex 与 Claude 改完十几个文件后，用 IDEA 风格三栏 Diff、多格式直览、Codex Agent 一键汇总 Review 与首次打开交互引导一次看清并闭环处理。">
   <link rel="canonical" href="https://git.rexai.top/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://git.rexai.top/">
   <meta property="og:title" content="GitReviewLite: 为 AI 编程时代打造的狂野三栏审查台">
-  <meta property="og:description" content="Codex 与 Claude 改完十几个文件后，用 JetBrains IDEA 风格三栏 Diff、GitHub Desktop 常规 Git 节奏和多格式直览器一次看清全部产物。">
+  <meta property="og:description" content="Codex 与 Claude 改完十几个文件后，用 IDEA 风格三栏 Diff、多格式直览、Codex Agent 一键汇总 Review 与首次打开交互引导一次看清并闭环处理。">
   <meta property="og:image" content="https://git.rexai.top/assets/hero-3col-diff.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="GitReviewLite: 为 AI 编程时代打造的狂野三栏审查台">
-  <meta name="twitter:description" content="Codex 与 Claude 改完十几个文件后，用 JetBrains IDEA 风格三栏 Diff、GitHub Desktop 常规 Git 节奏和多格式直览器一次看清全部产物。">
+  <meta name="twitter:description" content="Codex 与 Claude 改完十几个文件后，用 IDEA 风格三栏 Diff、多格式直览、Codex Agent 一键汇总 Review 与首次打开交互引导一次看清并闭环处理。">
   <meta name="twitter:image" content="https://git.rexai.top/assets/hero-3col-diff.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -58,7 +58,7 @@
       <div class="container hero-grid">
         <div class="hero-copy">
           <h1 class="hero-title" data-i18n="hero_title">为 AI 写出的代码，留一张狂野干净的审查台</h1>
-          <p class="hero-lede" data-i18n="hero_lede">Codex 与 Claude 几秒改完十几个文件。这里保留 IDEA 三栏 Diff 与 GitHub Desktop 节奏，只看差异、不装编辑器。</p>
+          <p class="hero-lede" data-i18n="hero_lede">Codex 与 Claude 几秒改完十几个文件。保留 IDEA 三栏 Diff 与 GitHub Desktop 节奏，一键汇总标注与备注发给 Codex Agent，首次打开自带交互引导。</p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="#install" data-i18n="hero_cta_primary">下载最新安装包</a>
             <a class="btn btn-secondary" href="#demo" data-i18n="hero_cta_secondary">看实机宣传片</a>
@@ -85,8 +85,8 @@
     <section id="demo" class="section section-alt">
       <div class="container">
         <div class="section-head">
-          <h2 class="section-title" data-i18n="demo_title">25 秒产品宣传片：看懂痛点、三栏 Diff 与多格式直览</h2>
-          <p class="section-lead" data-i18n="demo_lead">配乐与转场节奏重制，完整呈现 AI 时代的代码审查痛点、IDEA 级三栏采纳与多模态直览。</p>
+          <h2 class="section-title" data-i18n="demo_title">32 秒产品宣传片：三栏 Diff、Codex Agent 汇总与新手引导</h2>
+          <p class="section-lead" data-i18n="demo_lead">完整呈现 AI 时代代码审查痛点、IDEA 三栏双向采纳、多格式直览、Codex Agent 一键汇总 Review 与首次打开自动引导。</p>
         </div>
 
         <div class="video-theater">
@@ -104,10 +104,12 @@
               <button id="video-mute-toggle" type="button" class="btn btn-secondary" aria-pressed="true">开启配乐</button>
             </div>
             <div class="video-chapters" role="group" aria-label="跳转宣传片章节">
-              <button type="button" class="btn-control" data-seek="0">痛点开场</button>
-              <button type="button" class="btn-control" data-seek="6.8">三栏 Diff</button>
-              <button type="button" class="btn-control" data-seek="11.6">目录树与回滚</button>
-              <button type="button" class="btn-control" data-seek="18.4">多格式直览</button>
+              <button type="button" class="btn-control" data-seek="0" data-i18n="chap_intro">痛点开场</button>
+              <button type="button" class="btn-control" data-seek="6.8" data-i18n="chap_3col">三栏 Diff</button>
+              <button type="button" class="btn-control" data-seek="11.6" data-i18n="chap_tree">目录树与回滚</button>
+              <button type="button" class="btn-control" data-seek="18.4" data-i18n="chap_formats">多格式直览</button>
+              <button type="button" class="btn-control" data-seek="22.2" data-i18n="chap_codex">Codex Agent 汇总</button>
+              <button type="button" class="btn-control" data-seek="25.8" data-i18n="chap_guide">首次使用引导</button>
             </div>
           </div>
         </div>
@@ -155,6 +157,11 @@
                   <td data-i18n="why_r4_k">分支拓扑 + Worktree + 单块暂存</td>
                   <td data-i18n="why_r4_p">多分支并行开发切换繁琐，整文件暂存粒度太粗</td>
                   <td data-i18n="why_r4_o">彩色 Commit Graph 分支图、顶栏 WT 切换与单块精准暂存回滚</td>
+                </tr>
+                <tr>
+                  <td data-i18n="why_r5_k">Codex Agent 审查汇总 + 新手引导</td>
+                  <td data-i18n="why_r5_p">逐条复制行号与备注给 AI 耗时易漏，新用户初次上手难找入口</td>
+                  <td data-i18n="why_r5_o">行内标注、文件备注与变更总览一键汇总派发并流式回传；首次打开 5 步非阻塞聚光引导</td>
                 </tr>
               </tbody>
             </table>
@@ -229,6 +236,18 @@
                 <td class="matrix-mid" data-i18n="matrix_r6_i">编辑器功能重、易分心</td>
                 <td class="matrix-yes" data-i18n="matrix_r6_t">轻量本地但阅读体验差</td>
               </tr>
+              <tr>
+                <td data-i18n="matrix_r9">Codex / ChatGPT Agent 审查汇总</td>
+                <td class="matrix-yes" data-i18n="matrix_r9_g">标注 + 备注 + 变更总览一键汇总派发、流式回传与授权确认</td>
+                <td class="matrix-mid" data-i18n="matrix_r9_i">需手动整理复制给插件</td>
+                <td class="matrix-mid" data-i18n="matrix_r9_t">分散在多轮对话里</td>
+              </tr>
+              <tr>
+                <td data-i18n="matrix_r10">首次使用交互式新手引导</td>
+                <td class="matrix-yes" data-i18n="matrix_r10_g">5 步非阻塞聚光灯引导，顶栏 ? 引导 与 Ctrl+K 随时重开</td>
+                <td class="matrix-mid" data-i18n="matrix_r10_i">文档冗长、入口分散</td>
+                <td class="matrix-mid" data-i18n="matrix_r10_t">无可视化引导</td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -241,7 +260,7 @@
       <div class="container">
         <div class="section-head">
           <h2 class="section-title" data-i18n="workbench_title">把传统的精华，做到顺手</h2>
-          <p class="section-lead" data-i18n="workbench_lead">切换下方四个真实工作台画面，查看从单块采纳到整次提交回滚的完整链路。</p>
+          <p class="section-lead" data-i18n="workbench_lead">切换下方六个真实工作台画面，查看从三栏采纳、回滚到 Codex Agent 汇总与首次引导的完整链路。</p>
         </div>
 
         <div class="workbench-tabs" role="tablist" aria-label="核心工作台实景">
@@ -249,6 +268,8 @@
           <button id="tab-tree" type="button" class="btn-control" role="tab" aria-selected="false" aria-controls="panel-tree">目录树与删除审查</button>
           <button id="tab-dark" type="button" class="btn-control" role="tab" aria-selected="false" aria-controls="panel-dark">暗色全景模式</button>
           <button id="tab-history" type="button" class="btn-control" role="tab" aria-selected="false" aria-controls="panel-history">提交历史与回滚</button>
+          <button id="tab-codex" type="button" class="btn-control" role="tab" aria-selected="false" aria-controls="panel-codex" data-i18n="tab_codex">Codex Agent 汇总</button>
+          <button id="tab-onboarding" type="button" class="btn-control" role="tab" aria-selected="false" aria-controls="panel-onboarding" data-i18n="tab_onboarding">首次使用引导</button>
         </div>
 
         <div id="panel-3col" class="workbench-panel" role="tabpanel" aria-labelledby="tab-3col">
@@ -303,6 +324,34 @@
               <li>历史提交展开后直接以目录树列出该次变更文件，点击即看三栏差异。</li>
               <li>支持一键回滚提交、基于任意提交建分支、软重置撤销上次提交。</li>
               <li>顶栏提供分支切换、新建分支、拉取、推送与落后领先计数。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div id="panel-codex" class="workbench-panel" role="tabpanel" aria-labelledby="tab-codex" hidden>
+          <figure class="product-frame" data-kind="product">
+            <img src="./assets/screen-codex-agent.png" alt="Codex Agent Review 汇总抽屉，展示行内标注、文件备注、变更总览与预览汇总按钮" loading="lazy">
+          </figure>
+          <div class="workbench-details">
+            <h3>把整次 Review 打包交给 Codex / GPT</h3>
+            <ul class="fact-list">
+              <li>自动汇总已选行内标注、去重后的文件级备注、变更文件列表与已审/待审进度。</li>
+              <li>支持发送前一键「预览汇总」完整 Markdown Prompt，0 条标注也可直接发起整仓审查。</li>
+              <li>直连本机 Codex CLI，流式输出、会话历史恢复与命令授权卡片均内置完成，也可跳转到桌面端。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div id="panel-onboarding" class="workbench-panel" role="tabpanel" aria-labelledby="tab-onboarding" hidden>
+          <figure class="product-frame" data-kind="product">
+            <img src="./assets/screen-onboarding.png" alt="GitReviewLite 首次使用 5 步非阻塞聚光灯引导，高亮顶栏 Codex Agent 按钮" loading="lazy">
+          </figure>
+          <div class="workbench-details">
+            <h3>首次打开就会用，不打扰熟手</h3>
+            <ul class="fact-list">
+              <li>5 步非阻塞黄色聚光灯引导：欢迎页、侧边栏、三栏 «/»/红框×/+ 标注、Codex Agent 汇总、快捷键。</li>
+              <li>支持点击圆点跳步、键盘 ←/→ 翻步、Esc/× 一键跳过，完成后按版本记录不再重复打扰。</li>
+              <li>随时可通过顶栏「? 引导」按钮或在 Ctrl+K 命令面板搜索“引导”重新打开。</li>
             </ul>
           </div>
         </div>

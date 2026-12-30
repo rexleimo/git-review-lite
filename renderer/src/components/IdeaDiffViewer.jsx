@@ -615,6 +615,7 @@ export default function IdeaDiffViewer({
   annotations = [],
   onAddAnnotation,
   onOpenTriage,
+  totalReviewBundleCount = 0,
 }) {
   // Sticky IDEA viewer preferences — 3-column IDEA viewer is DEFAULT
   const [viewMode, setViewMode] = useState('three-way');
@@ -3272,9 +3273,24 @@ export default function IdeaDiffViewer({
               className="diff-annotate-toolbar-btn"
               disabled={!diff || diff.binary}
               onClick={openQuickAnnotateForActiveBlock}
-              title="标注当前变更块并加入 Codex Triage 队列 (C)"
+              title="标注当前变更块并加入 Codex Agent 汇总队列 (C)"
             >
-              + 标注
+              + 标注 (C)
+            </Button>
+          )}
+
+          {onOpenTriage && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="diff-agent-toolbar-btn"
+              onClick={() => onOpenTriage(null)}
+              title="打开 Codex Agent 汇总并发送本次 Review"
+            >
+              <span>⚡ Codex</span>
+              {totalReviewBundleCount > 0 ? (
+                <span className="diff-agent-count-dot">{totalReviewBundleCount}</span>
+              ) : null}
             </Button>
           )}
 
@@ -3533,7 +3549,11 @@ export default function IdeaDiffViewer({
     });
 
   const renderFooter = () => {
-    if (viewMode !== 'three-way' || !diff || diff.binary || loading || error) {
+    if (!diff || diff.binary || loading || error) {
+      return null;
+    }
+    const isThreeWay = viewMode === 'three-way';
+    if (!isThreeWay && !onAddAnnotation && !onOpenTriage && !onToggleReviewed) {
       return null;
     }
     const { totalChanges, unresolvedConflicts } = assembled.stats;
@@ -3541,35 +3561,39 @@ export default function IdeaDiffViewer({
     const hasOverrides = Object.keys(stateMap).length > 0;
 
     return (
-      <div className="diff-footer" role="region" aria-label="三栏操作底栏">
+      <div className="diff-footer" role="region" aria-label={isThreeWay ? '三栏操作底栏' : '审查操作底栏'}>
         <div className="diff-footer-left">
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!hasChanges}
-            onClick={() => handleAcceptAll('left')}
-            title="将全部变更（含冲突）采用左侧版本"
-          >
-            采用全部左侧
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!hasChanges}
-            onClick={() => handleAcceptAll('right')}
-            title="将全部变更（含冲突）采用右侧版本"
-          >
-            采用全部右侧
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!hasOverrides}
-            onClick={handleResetDecisions}
-            title="重置全部变更块到待处理状态"
-          >
-            重置
-          </Button>
+          {isThreeWay && (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!hasChanges}
+                onClick={() => handleAcceptAll('left')}
+                title="将全部变更（含冲突）采用左侧版本"
+              >
+                采用全部左侧
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!hasChanges}
+                onClick={() => handleAcceptAll('right')}
+                title="将全部变更（含冲突）采用右侧版本"
+              >
+                采用全部右侧
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!hasOverrides}
+                onClick={handleResetDecisions}
+                title="重置全部变更块到待处理状态"
+              >
+                重置
+              </Button>
+            </>
+          )}
           {notice && (
             <span className="diff-footer-notice" role="status">
               {notice}
@@ -3578,15 +3602,40 @@ export default function IdeaDiffViewer({
         </div>
 
         <div className="diff-footer-right">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={handleCopyResult}
-            title="复制最终版本全文到剪贴板"
-          >
-            {copiedFeedback ? '已复制 ✓' : '复制最终版本'}
-          </Button>
-          {canApplyToFile && onApplyToFile && (
+          {onAddAnnotation && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="diff-footer-annotate-btn"
+              onClick={openQuickAnnotateForActiveBlock}
+              title="为当前变更块添加标注 (C)"
+            >
+              + 标注当前块
+            </Button>
+          )}
+          {onOpenTriage && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="diff-footer-agent-btn"
+              onClick={() => onOpenTriage(null)}
+              title="打开 Codex Agent，汇总标注、文件备注与变更总览后发送"
+            >
+              ⚡ 汇总发给 Codex
+              {totalReviewBundleCount > 0 ? ` (${totalReviewBundleCount})` : ''}
+            </Button>
+          )}
+          {isThreeWay && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleCopyResult}
+              title="复制最终版本全文到剪贴板"
+            >
+              {copiedFeedback ? '已复制 ✓' : '复制最终版本'}
+            </Button>
+          )}
+          {isThreeWay && canApplyToFile && onApplyToFile && (
             <Button
               variant="secondary"
               size="sm"
@@ -4087,6 +4136,7 @@ export default function IdeaDiffViewer({
             type="button"
             className="diff-qa-close"
             aria-label="关闭快速标注"
+            title="关闭快速标注 (Esc)"
             onClick={() => setQuickAnnotate(null)}
           >
             ×

@@ -8,7 +8,7 @@
     "start": "electron .",
     "package:mac": "vite build --config renderer/vite.config.js && node scripts/package-electron.mjs",
     "package:win": "vite build --config renderer/vite.config.js && node scripts/package-electron.mjs",
-    "check": "node --check electron/git-service.cjs && node --check electron/codex-service.cjs && node --check electron/main.cjs && node --check electron/preload.cjs && node --test electron/git-service.test.mjs electron/codex-service.test.mjs renderer/src/lib/commit-graph.test.mjs renderer/src/lib/diff-engine.test.mjs renderer/src/lib/syntax-highlight.test.mjs renderer/src/lib/markdown-render.test.mjs renderer/src/lib/structured-view.test.mjs renderer/src/lib/review-triage.test.mjs renderer/src/lib/codex-stream.test.mjs && vite build --config renderer/vite.config.js",
+    "check": "node --check electron/git-service.cjs && node --check electron/codex-service.cjs && node --check electron/main.cjs && node --check electron/preload.cjs && node --test electron/git-service.test.mjs electron/codex-service.test.mjs renderer/src/lib/commit-graph.test.mjs renderer/src/lib/diff-engine.test.mjs renderer/src/lib/syntax-highlight.test.mjs renderer/src/lib/markdown-render.test.mjs renderer/src/lib/structured-view.test.mjs renderer/src/lib/review-triage.test.mjs renderer/src/lib/codex-stream.test.mjs renderer/src/lib/onboarding.test.mjs && vite build --config renderer/vite.config.js",
     "build:renderer": "vite build --config renderer/vite.config.js"
   },
   "devDependencies": {

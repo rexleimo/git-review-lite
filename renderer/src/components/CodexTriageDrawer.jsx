@@ -23,6 +23,7 @@ import {
   TRIAGE_TAGS,
   compileTriagePrompt,
   createAnnotation,
+  dedupeFileNotesAgainstAnnotations,
   deleteAnnotation,
   formatLineRef,
   getActionMeta,
@@ -129,6 +130,7 @@ export function CodexTriageDrawer({
   onJumpToAnnotation,
   onRefreshRepo,
   fileNotesCount = 0,
+  reviewSummary = null,
   onImportFileNotes,
   onNotify,
 }) {
@@ -152,6 +154,9 @@ export function CodexTriageDrawer({
   const [targetThreadId, setTargetThreadId] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
   const [extraInstructions, setExtraInstructions] = useState('');
+  const [includeFileNotes, setIncludeFileNotes] = useState(true);
+  const [includeChangedFiles, setIncludeChangedFiles] = useState(true);
+  const [showPromptPreview, setShowPromptPreview] = useState(false);
   const [dispatching, setDispatching] = useState(false);
 
   // Codex backend state
@@ -441,6 +446,57 @@ export function CodexTriageDrawer({
     [annotations, selectedIds],
   );
 
+  const dedupedFileNotes = useMemo(
+    () => dedupeFileNotesAgainstAnnotations(
+      reviewSummary?.fileNotes || [],
+      selectedAnnotations.length > 0 ? selectedAnnotations : annotations,
+    ),
+    [reviewSummary?.fileNotes, selectedAnnotations, annotations],
+  );
+
+  const changedFiles = useMemo(
+    () => (Array.isArray(reviewSummary?.changedFiles) ? reviewSummary.changedFiles : []),
+    [reviewSummary?.changedFiles],
+  );
+
+  const reviewedCount = useMemo(
+    () => (Number.isFinite(Number(reviewSummary?.reviewedCount))
+      ? Number(reviewSummary.reviewedCount)
+      : changedFiles.filter((f) => f?.reviewed).length),
+    [reviewSummary?.reviewedCount, changedFiles],
+  );
+
+  const effectiveFileNotesCount = includeFileNotes ? dedupedFileNotes.length : 0;
+  const effectiveChangedCount = includeChangedFiles ? changedFiles.length : 0;
+  const canDispatch =
+    selectedAnnotations.length > 0 ||
+    effectiveFileNotesCount > 0 ||
+    effectiveChangedCount > 0 ||
+    Boolean(extraInstructions.trim());
+
+  const bundleSummaryLabel = useMemo(() => {
+    const parts = [];
+    if (selectedAnnotations.length > 0) parts.push(`${selectedAnnotations.length} 标注`);
+    if (effectiveFileNotesCount > 0) parts.push(`${effectiveFileNotesCount} 备注`);
+    if (effectiveChangedCount > 0) parts.push(`${effectiveChangedCount} 变更文件`);
+    if (parts.length === 0 && extraInstructions.trim()) parts.push('补充说明');
+    return parts.join(' + ') || '未选内容';
+  }, [selectedAnnotations.length, effectiveFileNotesCount, effectiveChangedCount, extraInstructions]);
+
+  const compiledPromptPreview = useMemo(
+    () => compileTriagePrompt({
+      repo,
+      scopeLabel,
+      annotations: selectedAnnotations,
+      mode: dispatchMode,
+      extraInstructions,
+      reviewSummary,
+      includeFileNotes,
+      includeChangedFiles,
+    }),
+    [repo, scopeLabel, selectedAnnotations, dispatchMode, extraInstructions, reviewSummary, includeFileNotes, includeChangedFiles],
+  );
+
   const tabOptions = useMemo(
     () => [
       { value: 'queue', label: `标注队列 (${openCount})` },
@@ -533,25 +589,18 @@ export function CodexTriageDrawer({
   }, [annotations, onAnnotationsChange]);
 
   const handleCopyPrompt = useCallback(async () => {
-    if (selectedAnnotations.length === 0) {
-      notify('warning', '请至少勾选一条标注');
+    if (!canDispatch) {
+      notify('warning', '请至少选择标注、文件备注、变更总览或填写补充说明');
       return;
     }
-    const prompt = compileTriagePrompt({
-      repo,
-      scopeLabel,
-      annotations: selectedAnnotations,
-      mode: dispatchMode,
-      extraInstructions,
-    });
-    const ok = await copyText(prompt);
-    if (ok) notify('success', `已复制 Prompt（${selectedAnnotations.length} 条标注）`);
+    const ok = await copyText(compiledPromptPreview);
+    if (ok) notify('success', `已复制汇总 Prompt（${bundleSummaryLabel}）`);
     else notify('danger', '复制 Prompt 失败');
-  }, [selectedAnnotations, repo, scopeLabel, dispatchMode, extraInstructions, notify]);
+  }, [canDispatch, compiledPromptPreview, bundleSummaryLabel, notify]);
 
   const handleDispatch = useCallback(async (openDesktop = false) => {
-    if (selectedAnnotations.length === 0) {
-      notify('warning', '请至少勾选一条标注');
+    if (!canDispatch) {
+      notify('warning', '请至少选择标注、文件备注、变更总览或填写补充说明');
       return;
     }
     if (!repo?.path) {
@@ -560,13 +609,7 @@ export function CodexTriageDrawer({
     }
     const modeMeta = getDispatchModeMeta(dispatchMode);
     const effectiveModel = selectedModel || codexStatus?.defaultModel || undefined;
-    const prompt = compileTriagePrompt({
-      repo,
-      scopeLabel,
-      annotations: selectedAnnotations,
-      mode: dispatchMode,
-      extraInstructions,
-    });
+    const prompt = compiledPromptPreview;
 
     setDispatching(true);
     setStreamState((prev) => ({
@@ -594,8 +637,10 @@ export function CodexTriageDrawer({
         });
       }
       const ids = selectedAnnotations.map((item) => item.id);
-      const next = markAnnotationsDispatched(annotations, ids, resolvedThreadId);
-      onAnnotationsChange?.(next);
+      if (ids.length > 0) {
+        const next = markAnnotationsDispatched(annotations, ids, resolvedThreadId);
+        onAnnotationsChange?.(next);
+      }
 
       if (resolvedThreadId) {
         setTargetThreadId(resolvedThreadId);
@@ -621,7 +666,7 @@ export function CodexTriageDrawer({
               kind: 'status',
               threadId: resolvedThreadId || null,
               turnId: result?.turnId || null,
-              title: `已派发 ${ids.length} 条标注（${modeMeta.label}）`,
+              title: `已汇总派发（${bundleSummaryLabel} · ${modeMeta.label}）`,
               text: resolvedThreadId ? `会话：${resolvedThreadId}` : '',
             },
           ],
@@ -633,9 +678,9 @@ export function CodexTriageDrawer({
       setActiveTab('session');
       refreshThreads();
       if (openDesktop && result?.openedDesktop) {
-        notify('success', '已派发并在 Codex 桌面端打开');
+        notify('success', '已汇总派发并在 Codex 桌面端打开');
       } else {
-        notify('success', `已发送 ${ids.length} 条标注到 Codex`);
+        notify('success', `已汇总发送（${bundleSummaryLabel}）到 Codex`);
       }
     } catch (error) {
       const msg = error?.message || '派发到 Codex 失败';
@@ -645,11 +690,12 @@ export function CodexTriageDrawer({
       setDispatching(false);
     }
   }, [
+    canDispatch,
+    compiledPromptPreview,
+    bundleSummaryLabel,
     selectedAnnotations,
     repo,
     dispatchMode,
-    scopeLabel,
-    extraInstructions,
     targetThreadId,
     selectedModel,
     codexStatus?.defaultModel,
@@ -777,10 +823,20 @@ export function CodexTriageDrawer({
       : '未检测到 Codex';
 
   return (
-    <aside className="triage-drawer" aria-label="Codex Review Triage">
+    <aside
+      className="triage-drawer"
+      aria-label="Codex Review Triage"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || editingId) return;
+        const tag = e.target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        e.stopPropagation();
+        onClose?.();
+      }}
+    >
       <header className="triage-header">
         <div className="triage-header-title">
-          <h3>Codex Review Triage</h3>
+          <h3>Codex Agent · Review</h3>
           <span
             className={`triage-status-pill ${statusPillClass}`}
             title={codexStatus?.error || codexStatus?.cliPath || ''}
@@ -802,8 +858,15 @@ export function CodexTriageDrawer({
           >
             刷新
           </Button>
-          <Button size="xs" variant="quiet" onClick={onClose} aria-label="关闭 Triage 抽屉">
-            关闭
+          <Button
+            size="xs"
+            variant="secondary"
+            className="triage-close-btn"
+            onClick={onClose}
+            aria-label="关闭 Triage 抽屉"
+            title="关闭 Codex Agent 面板 (Esc)"
+          >
+            × 关闭
           </Button>
         </div>
       </header>
@@ -945,7 +1008,7 @@ export function CodexTriageDrawer({
             {groupedAnnotations.length === 0 ? (
               <Empty
                 title="暂无匹配标注"
-                description="在 Diff 行号旁点击 + 或按 C 键快速添加审查标签"
+                description="点击 Diff 行号旁黄色 +、工具栏「+ 标注」或按 C 添加行内标签；下方已自动勾选变更总览与文件备注，可直接汇总发送给 Codex Agent。"
               />
             ) : (
               groupedAnnotations.map((group) => (
@@ -1157,20 +1220,55 @@ export function CodexTriageDrawer({
               />
             </div>
 
+            <div className="triage-bundle-bar" aria-label="汇总发送内容">
+              <span className="triage-bundle-label">汇总内容:</span>
+              <span className={`triage-bundle-chip is-static${selectedAnnotations.length > 0 ? ' is-on' : ''}`}>
+                行内标注 ({selectedAnnotations.length})
+              </span>
+              <label className={`triage-bundle-chip${includeFileNotes && dedupedFileNotes.length > 0 ? ' is-on' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={includeFileNotes}
+                  onChange={(e) => setIncludeFileNotes(e.target.checked)}
+                />
+                <span>文件备注 ({dedupedFileNotes.length})</span>
+              </label>
+              <label className={`triage-bundle-chip${includeChangedFiles && changedFiles.length > 0 ? ' is-on' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={includeChangedFiles}
+                  onChange={(e) => setIncludeChangedFiles(e.target.checked)}
+                />
+                <span>变更总览 ({reviewedCount}/{changedFiles.length})</span>
+              </label>
+              <Button
+                size="xs"
+                variant="quiet"
+                className="triage-bundle-preview-btn"
+                onClick={() => setShowPromptPreview((prev) => !prev)}
+              >
+                {showPromptPreview ? '收起预览' : '预览汇总'}
+              </Button>
+            </div>
+
+            {showPromptPreview ? (
+              <pre className="triage-prompt-preview" aria-label="汇总 Prompt 预览">{compiledPromptPreview}</pre>
+            ) : null}
+
             <div className="triage-footer-actions">
               <Button
                 size="sm"
                 variant="primary"
-                disabled={dispatching || selectedAnnotations.length === 0 || !isCodexReady}
+                disabled={dispatching || !canDispatch || !isCodexReady}
                 loading={dispatching}
                 onClick={() => handleDispatch(false)}
               >
-                ⚡ 发送到 Codex ({selectedAnnotations.length})
+                ⚡ 汇总发送给 Codex ({bundleSummaryLabel})
               </Button>
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={dispatching || selectedAnnotations.length === 0 || !isCodexReady}
+                disabled={dispatching || !canDispatch || !isCodexReady}
                 onClick={() => handleDispatch(true)}
               >
                 ↗ 派发并在 Codex 桌面端打开
@@ -1178,10 +1276,10 @@ export function CodexTriageDrawer({
               <Button
                 size="xs"
                 variant="quiet"
-                disabled={selectedAnnotations.length === 0}
+                disabled={!canDispatch}
                 onClick={handleCopyPrompt}
               >
-                复制 Prompt
+                复制汇总 Prompt
               </Button>
             </div>
           </footer>
@@ -1347,6 +1445,20 @@ export function CodexTriageDrawer({
           </div>
 
           <div className="triage-composer">
+            <div className="triage-composer-tools">
+              <Button
+                size="xs"
+                variant="secondary"
+                className="triage-attach-summary-btn"
+                disabled={!canDispatch}
+                onClick={() => {
+                  setFollowUpText((prev) => (prev.trim() ? `${prev.trim()}\n\n${compiledPromptPreview}` : compiledPromptPreview));
+                  notify('info', `已插入当前 Review 汇总（${bundleSummaryLabel}）`);
+                }}
+              >
+                + 附带当前 Review 汇总 ({bundleSummaryLabel})
+              </Button>
+            </div>
             <Textarea
               rows={2}
               value={followUpText}

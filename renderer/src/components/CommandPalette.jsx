@@ -34,6 +34,7 @@ export function CommandPalette({
   onOpenTriage,
   onRefreshCodex,
   onAnnotateCurrentFile,
+  onOpenOnboarding,
 }) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -138,6 +139,16 @@ export function CommandPalette({
         run: () => onStageAll(),
       });
     }
+    if (onOpenOnboarding) {
+      out.push({
+        id: 'act-onboarding',
+        group: '快捷动作',
+        title: '重新查看新手引导',
+        hint: 'Onboarding / Guide',
+        search: 'onboarding guide tour help 新手 引导 教程 帮助',
+        run: () => onOpenOnboarding(),
+      });
+    }
     out.push({
       id: 'act-shortcuts',
       group: '快捷动作',
@@ -220,6 +231,7 @@ export function CommandPalette({
     changes,
     onAnnotateCurrentFile,
     onCheckoutBranch,
+    onOpenOnboarding,
     onOpenTriage,
     onRefresh,
     onRefreshCodex,

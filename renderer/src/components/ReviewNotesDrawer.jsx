@@ -38,8 +38,8 @@ export function ReviewNotesDrawer({ open, filePath, note, onChange, onClose, onP
               清空
             </Button>
           ) : null}
-          <Button size="xs" variant="secondary" onClick={onClose} aria-label="收起审查备注">
-            收起
+          <Button size="xs" variant="secondary" onClick={onClose} aria-label="收起审查备注" title="收起审查备注">
+            × 收起
           </Button>
         </div>
       </CardHeader>

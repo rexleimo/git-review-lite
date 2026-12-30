@@ -322,16 +322,71 @@ function pickFence(content) {
   return '`'.repeat(maxLen + 1);
 }
 
+export function dedupeFileNotesAgainstAnnotations(fileNotes = [], annotations = []) {
+  if (!Array.isArray(fileNotes) || fileNotes.length === 0) return [];
+  const annKeys = new Set();
+  if (Array.isArray(annotations)) {
+    for (const item of annotations) {
+      if (!item) continue;
+      const fp = String(item.filePath || '').replace(/\\/g, '/').trim();
+      const body = String(item.body || '').trim();
+      if (fp && body) annKeys.add(`${fp}::${body}`);
+    }
+  }
+  const seen = new Set();
+  const result = [];
+  for (const raw of fileNotes) {
+    if (!raw) continue;
+    const filePath = String(raw.filePath || '').replace(/\\/g, '/').trim();
+    const note = String(raw.note || raw.body || '').trim();
+    if (!filePath || !note) continue;
+    const key = `${filePath}::${note}`;
+    if (annKeys.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    result.push({ filePath, note });
+  }
+  return result;
+}
+
 export function compileTriagePrompt({
   repo = null,
   scopeLabel = '',
   annotations = [],
   mode = 'triage-and-fix',
   extraInstructions = '',
+  reviewSummary = null,
+  includeFileNotes = true,
+  includeChangedFiles = true,
 } = {}) {
   const list = Array.isArray(annotations) ? annotations.filter(Boolean) : [];
   const modeMeta = getDispatchModeMeta(mode);
   const groups = groupAnnotationsByFile(list);
+
+  const dedupedFileNotes = includeFileNotes && Array.isArray(reviewSummary?.fileNotes)
+    ? dedupeFileNotesAgainstAnnotations(reviewSummary.fileNotes, list)
+    : [];
+
+  const changedFiles = includeChangedFiles && Array.isArray(reviewSummary?.changedFiles)
+    ? reviewSummary.changedFiles
+        .filter((f) => f && typeof f.path === 'string' && f.path.trim())
+        .map((f) => ({
+          path: String(f.path).replace(/\\/g, '/').trim(),
+          status: String(f.status || '').trim(),
+          added: Number(f.added || 0),
+          deleted: Number(f.deleted || 0),
+          binary: Boolean(f.binary),
+          conflict: Boolean(f.conflict),
+          staged: Boolean(f.staged),
+          reviewed: Boolean(f.reviewed),
+        }))
+    : [];
+
+  const reviewedCount = Number.isFinite(Number(reviewSummary?.reviewedCount)) && includeChangedFiles
+    ? Number(reviewSummary.reviewedCount)
+    : changedFiles.filter((f) => f.reviewed).length;
+  const totalChangedCount = Number.isFinite(Number(reviewSummary?.totalChangedCount)) && includeChangedFiles
+    ? Math.max(Number(reviewSummary.totalChangedCount), changedFiles.length)
+    : changedFiles.length;
 
   const severityCounts = new Map();
   const tagCounts = new Map();
@@ -362,20 +417,63 @@ export function compileTriagePrompt({
     `- **审查范围**: ${scopeLabel || '当前工作区'}`,
     `- **执行模式**: ${modeMeta.label} (\`${modeMeta.id}\` / sandbox: \`${modeMeta.sandbox}\`)`,
     `- **标注统计**: 共 ${list.length} 条（严重度：${severitySummary}；标签：${tagSummary}）`,
+  ];
+
+  if (changedFiles.length > 0) {
+    lines.push(`- **审查进度**: 已审查 ${reviewedCount} / ${totalChangedCount} 个变更文件`);
+  }
+  if (dedupedFileNotes.length > 0) {
+    lines.push(`- **文件级备注**: 共 ${dedupedFileNotes.length} 条`);
+  }
+
+  lines.push(
     '',
     '## 执行要求',
     `- ${modeMeta.description}`,
-  ];
+  );
 
   const trimmedExtra = String(extraInstructions || '').trim();
   if (trimmedExtra) {
     lines.push(`- **补充说明**: ${trimmedExtra}`);
   }
 
+  if (changedFiles.length > 0) {
+    lines.push('', '## 本次审查变更总览', '');
+    const maxFiles = 60;
+    const shown = changedFiles.slice(0, maxFiles);
+    for (const file of shown) {
+      const mark = file.reviewed ? '✓ 已审' : '○ 待审';
+      const metaParts = [];
+      if (file.status) metaParts.push(file.status);
+      if (file.conflict) metaParts.push('冲突');
+      if (file.staged) metaParts.push('已暂存');
+      if (file.binary) {
+        metaParts.push('BINARY');
+      } else {
+        metaParts.push(`+${file.added} -${file.deleted}`);
+      }
+      lines.push(`- [${mark}] \`${file.path}\` (${metaParts.join(', ')})`);
+    }
+    if (changedFiles.length > maxFiles) {
+      lines.push(`- …其余 ${changedFiles.length - maxFiles} 个变更文件未展开`);
+    }
+  }
+
+  if (dedupedFileNotes.length > 0) {
+    lines.push('', '## 文件级审查备注（Review Notes）', '');
+    for (const entry of dedupedFileNotes) {
+      lines.push(`### \`${entry.filePath}\``, '', entry.note, '');
+    }
+  }
+
   lines.push('', '## 标注清单（按文件分组）', '');
 
   if (groups.length === 0) {
-    lines.push('_当前没有待处理的标注项。_');
+    if (dedupedFileNotes.length > 0 || changedFiles.length > 0) {
+      lines.push('_当前无行内标注，请重点结合上方的变更总览与文件级审查备注处理。_');
+    } else {
+      lines.push('_当前没有待处理的标注项。_');
+    }
   } else {
     for (const group of groups) {
       lines.push(`### \`${group.filePath}\``, '');
@@ -400,12 +498,19 @@ export function compileTriagePrompt({
     }
   }
 
-  lines.push('## 完成反馈清单', '');
+  lines.push('', '## 完成反馈清单', '');
   lines.push('处理结束后，请按以下标注 ID 逐条汇报结果（例如：已修复 / 已分析 / 待确认），并说明修改文件与验证情况：', '');
 
-  for (const group of groups) {
-    for (const item of group.items) {
-      lines.push(`- [ ] [${item.id}] ${formatLineRef(item)} — 状态 / 说明`);
+  if (groups.length === 0 && dedupedFileNotes.length === 0) {
+    lines.push('- [ ] 整体变更审查结论、风险清单与修复建议');
+  } else {
+    for (const group of groups) {
+      for (const item of group.items) {
+        lines.push(`- [ ] [${item.id}] ${formatLineRef(item)} — 状态 / 说明`);
+      }
+    }
+    for (const entry of dedupedFileNotes) {
+      lines.push(`- [ ] [note] ${entry.filePath} — 状态 / 说明`);
     }
   }
 

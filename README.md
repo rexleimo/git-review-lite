@@ -4,7 +4,7 @@ Official Website: https://git.rexai.top
 
 **Code editors write code. GitReviewLite is a dedicated, AI-era Git review desk.**
 
-Built with Electron, React, and **Wild UI** (`recipe="product"`, `wildness="wild"` — Classic Neo-Brutalism), GitReviewLite pairs a **JetBrains IntelliJ IDEA-style 3-column diff workbench** (`左侧` | `最终版本` | `右侧`) with a **GitHub Desktop-paced Git workflow**, **graphical Commit Graph**, and an **all-artifact read-only previewer** — without turning into another bloated code editor.
+Built with Electron, React, and **Wild UI** (`recipe="product"`, `wildness="wild"` — Classic Neo-Brutalism), GitReviewLite pairs a **JetBrains IntelliJ IDEA-style 3-column diff workbench** (`左侧` | `最终版本` | `右侧`) with a **GitHub Desktop-paced Git workflow**, **graphical Commit Graph**, **Codex / ChatGPT Agent Review Triage bundling**, a **first-run interactive onboarding tour**, and an **all-artifact read-only previewer** — without turning into another bloated code editor.
 
 ## Why GitReviewLite?
 
@@ -14,7 +14,8 @@ Built with Electron, React, and **Wild UI** (`recipe="product"`, `wildness="wild
 | **Diff Craft** | Default 3-column curved ribbons, bidirectional `»` / `«` / `×` & undo stack | Mostly side-by-side or unified diff | Plain line-by-line output |
 | **Artifact Review** | Video, audio, images, SVG, Markdown/Mermaid, CSV/JSON/YAML, **SQLite**, PDF, Hex | Requires multiple third-party plugins | No visual preview |
 | **History & Branches** | Color-coded **Commit Graph**, branch/tag badges, per-commit tree, Worktree switcher | Scattered menus or extra windows | ASCII logs & manual `cd` |
-| **Review Tracking** | Built-in reviewed/unreviewed checklist, progress bar & local file notes | None by default | None |
+| **Review Tracking** | Built-in reviewed/unreviewed checklist, progress bar, local file notes & first-run interactive spotlight onboarding (`? 引导`) | None by default | None |
+| **AI Agent Handoff** | Inline `+ / C` tags + file notes + changed-file progress auto-bundled to local Codex / ChatGPT Agent with live streaming & approvals | Manual copy-paste | Manual chat snippets |
 
 ## Key Capabilities
 
@@ -34,7 +35,14 @@ Built with Electron, React, and **Wild UI** (`recipe="product"`, `wildness="wild
 - **Multi-Repo & Git Worktree Switcher (`WT N`)**
   - Switch seamlessly between recent local repositories (persisted, up to 10) and parallel Git Worktrees from the top bar.
 - **Global Command Palette (`Ctrl/Cmd + K`)**
-  - Filter files, branches, worktrees, recent repositories, quick actions, and keyboard shortcuts from one Wild UI modal.
+  - Filter files, branches, worktrees, recent repositories, quick actions, onboarding replay, and keyboard shortcuts from one Wild UI modal.
+- **Codex / ChatGPT Agent Review Triage & Full Review Bundling (`⚡ Codex Agent`)**
+  - **Discoverable controls everywhere**: Prominent topbar `⚡ Codex Agent` CTA with combined open-item count, wrapping diff toolbar (`+ 标注 (C)` / `⚡ Codex`), diff footer `⚡ 汇总发给 Codex`, red-framed `×` ignore buttons, and active/hover gutter `+` triggers.
+  - **Full review bundling**: Automatically merges checked inline annotations, deduplicated local file notes (`审查备注`), changed file list, and reviewed/unreviewed progress into one structured Markdown prompt — with toggleable bundle chips, live prompt preview, and zero-annotation whole-review dispatch.
+  - **Live local Codex bridge**: Connects via local `codex app-server --listen stdio://` JSON-RPC 2.0, streams output with reconnect replay and persisted thread history recovery, pins interactive approval cards (`允许一次` / `本会话允许` / `拒绝`), offers `+ 附带当前 Review 汇总` for follow-ups, and opens threads in Codex Desktop (`codex://`).
+- **First-Run Interactive Onboarding Tour (`? 引导`)**
+  - Launches a non-blocking 5-step Neo-Brutalist spotlight tour automatically on first visit (`localStorage` persisted per version): Welcome → Sidebar → 3-column Diff (`« / » / × / +`) → `⚡ Codex Agent` bundling → Shortcuts.
+  - Dismiss anytime with `×` or `Esc`, jump straight to `Codex Agent` on the final step, and replay anytime from the topbar **`? 引导`** button or `Ctrl/Cmd + K` (`重新查看新手引导`).
 - **All-Artifact Read-Only Repository Browser (`文件` tab)**
   - **Media**: Video & audio with HTTP Range 206 streaming, speed & loop controls; PNG/JPG/WebP zoom with transparency checkerboard; SVG preview + source.
   - **Docs & Data**: Safe Markdown rendering + theme-aware Mermaid diagrams; CSV/TSV sticky-header tables; JSON/YAML/TOML structured views; zero-dependency **SQLite** (`.db` / `.sqlite` / `.sqlite3` / `.db3`) read-only table pagination & schema viewer via built-in `node:sqlite`.

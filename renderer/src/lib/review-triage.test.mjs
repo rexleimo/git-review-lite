@@ -18,6 +18,7 @@ import {
   getDispatchModeMeta,
   formatLineRef,
   groupAnnotationsByFile,
+  dedupeFileNotesAgainstAnnotations,
   compileTriagePrompt,
 } from './review-triage.js';
 
@@ -289,5 +290,89 @@ describe('compileTriagePrompt', () => {
     });
     assert.match(prompt, /````md\n```js\nconsole\.log\(1\)\n```\n````/);
     assert.match(prompt, /直接自动修复/);
+  });
+
+  it('bundles changed files and deduplicated file-level review notes into the prompt', () => {
+    const prompt = compileTriagePrompt({
+      repo: { name: 'review-repo', path: 'E:/code/review-repo', branch: 'main' },
+      scopeLabel: '未暂存',
+      annotations: [
+        createAnnotation({
+          id: 'ann_dup',
+          filePath: 'src/dup.js',
+          lineStart: 1,
+          body: 'Already imported note',
+        }),
+      ],
+      mode: 'triage-and-fix',
+      reviewSummary: {
+        changedFiles: [
+          { path: 'src/pricing.js', status: 'M', added: 5, deleted: 3, reviewed: true },
+          { path: 'src/search.js', status: 'M', added: 5, deleted: 5, reviewed: false },
+        ],
+        fileNotes: [
+          { filePath: 'src/dup.js', note: 'Already imported note' },
+          { filePath: 'src/pricing.js', note: '检查折扣为负数时的边界' },
+        ],
+        reviewedCount: 1,
+        totalChangedCount: 2,
+      },
+    });
+
+    assert.match(prompt, /- \*\*审查进度\*\*: 已审查 1 \/ 2 个变更文件/);
+    assert.match(prompt, /- \*\*文件级备注\*\*: 共 1 条/);
+    assert.match(prompt, /## 本次审查变更总览/);
+    assert.match(prompt, /- \[✓ 已审\] `src\/pricing\.js` \(M, \+5 -3\)/);
+    assert.match(prompt, /- \[○ 待审\] `src\/search\.js` \(M, \+5 -5\)/);
+    assert.match(prompt, /## 文件级审查备注（Review Notes）/);
+    assert.match(prompt, /### `src\/pricing\.js`\n\n检查折扣为负数时的边界/);
+    assert.doesNotMatch(prompt, /### `src\/dup\.js`\n\nAlready imported note/);
+    assert.match(prompt, /- \[ \] \[note\] src\/pricing\.js — 状态 \/ 说明/);
+  });
+
+  it('respects includeFileNotes=false and includeChangedFiles=false', () => {
+    const prompt = compileTriagePrompt({
+      repo: { name: 'r', path: '/r', branch: 'main' },
+      annotations: [],
+      reviewSummary: {
+        changedFiles: [{ path: 'a.js', status: 'M', added: 1, deleted: 0, reviewed: false }],
+        fileNotes: [{ filePath: 'a.js', note: 'Check edge case' }],
+      },
+      includeFileNotes: false,
+      includeChangedFiles: false,
+    });
+    assert.doesNotMatch(prompt, /## 本次审查变更总览/);
+    assert.doesNotMatch(prompt, /## 文件级审查备注（Review Notes）/);
+  });
+
+  it('produces an actionable whole-review prompt even when there are zero inline annotations', () => {
+    const prompt = compileTriagePrompt({
+      repo: { name: 'whole-repo', path: '/whole', branch: 'dev' },
+      scopeLabel: '工作区改动',
+      annotations: [],
+      reviewSummary: {
+        changedFiles: [
+          { path: 'src/a.js', status: 'M', added: 4, deleted: 2, reviewed: true },
+          { path: 'src/b.js', status: 'A', added: 12, deleted: 0, reviewed: false },
+        ],
+        fileNotes: [],
+      },
+    });
+    assert.match(prompt, /当前无行内标注，请重点结合上方的变更总览与文件级审查备注处理/);
+    assert.match(prompt, /## 本次审查变更总览/);
+    assert.match(prompt, /- \[ \] 整体变更审查结论、风险清单与修复建议/);
+  });
+
+  it('dedupeFileNotesAgainstAnnotations normalizes slashes and skips blanks/duplicates', () => {
+    const out = dedupeFileNotesAgainstAnnotations(
+      [
+        { filePath: 'src\\a.js', note: '  Same note  ' },
+        { filePath: 'src/b.js', note: 'Unique note' },
+        { filePath: 'src/b.js', note: 'Unique note' },
+        { filePath: 'src/c.js', note: '   ' },
+      ],
+      [{ filePath: 'src/a.js', body: 'Same note' }]
+    );
+    assert.deepEqual(out, [{ filePath: 'src/b.js', note: 'Unique note' }]);
   });
 });

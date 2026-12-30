@@ -12,6 +12,7 @@ import 'wild-ui/styles.css';
 import './style.css';
 import { CommandPalette } from './components/CommandPalette.jsx';
 import { CodexTriageDrawer } from './components/CodexTriageDrawer.jsx';
+import { OnboardingTour } from './components/OnboardingTour.jsx';
 import { FileTreePanel } from './components/FileTreePanel.jsx';
 import IdeaDiffViewer from './components/IdeaDiffViewer.jsx';
 import MediaFileViewer from './components/MediaFileViewer.jsx';
@@ -20,9 +21,14 @@ import { codexClient } from './lib/codex-client.js';
 import { canChooseRepository, gitClient } from './lib/git-client.js';
 import {
   createAnnotation,
+  dedupeFileNotesAgainstAnnotations,
   loadAnnotations,
   saveAnnotations,
 } from './lib/review-triage.js';
+import {
+  markOnboardingCompleted,
+  shouldShowOnboarding,
+} from './lib/onboarding.js';
 
 const THEME_STORAGE_KEY = 'git-review-lite:theme';
 const SIDEBAR_STORAGE_KEY = 'git-review-lite:sidebar-open';
@@ -301,6 +307,7 @@ function App() {
   const [recentRepos, setRecentRepos] = useState([]);
   const [repoPopoverOpen, setRepoPopoverOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(() => shouldShowOnboarding());
 
   // Confirm AlertDialog state
   const [confirmDialog, setConfirmDialog] = useState(null);
@@ -573,7 +580,46 @@ function App() {
     return count;
   }, [annotations]);
 
+  const fileNotes = useMemo(() => {
+    if (!repo?.path || notedPaths.size === 0) return [];
+    const list = [];
+    for (const filePath of notedPaths) {
+      const raw = filePath === selectedPath ? note : safeGet(noteStorageKey(repo, filePath));
+      const trimmed = String(raw || '').trim();
+      if (trimmed) list.push({ filePath, note: trimmed });
+    }
+    list.sort((a, b) => a.filePath.localeCompare(b.filePath));
+    return list;
+  }, [note, notedPaths, repo, selectedPath]);
+
+  const unimportedFileNotesCount = useMemo(
+    () => dedupeFileNotesAgainstAnnotations(fileNotes, annotations).length,
+    [annotations, fileNotes]
+  );
+
   const fileNotesCount = notedPaths.size;
+  const totalReviewBundleCount = totalOpenAnnotations + unimportedFileNotesCount;
+
+  const reviewSummary = useMemo(() => {
+    const changedFiles = activeChanges.map(item => ({
+      path: item.path,
+      status: item.status || '',
+      added: Number(item.added || 0),
+      deleted: Number(item.deleted || 0),
+      binary: Boolean(item.binary),
+      conflict: Boolean(item.conflict),
+      staged: Boolean(item.staged),
+      reviewed: reviewed.has(item.path),
+    }));
+    const reviewedCount = changedFiles.filter(f => f.reviewed).length;
+    return {
+      fileNotes,
+      changedFiles,
+      reviewedCount,
+      totalChangedCount: changedFiles.length,
+      currentFilePath: selectedPath || '',
+    };
+  }, [activeChanges, fileNotes, reviewed, selectedPath]);
 
   // Reactively ensure the active viewer has fresh data for selectedPath
   useEffect(() => {
@@ -1457,6 +1503,16 @@ function App() {
     handleOpenTriage(null);
   }, [handleOpenTriage, selectedPath, showNotice]);
 
+  const handleFinishOnboarding = useCallback(() => {
+    markOnboardingCompleted();
+    setOnboardingOpen(false);
+  }, []);
+
+  const handleReplayOnboarding = useCallback(() => {
+    setPaletteOpen(false);
+    setOnboardingOpen(true);
+  }, []);
+
   const resolveMediaUrl = useCallback(
     target => resolveRepoRelativePath(selectedPath, target),
     [selectedPath]
@@ -1727,14 +1783,14 @@ function App() {
               <Button
                 size="sm"
                 variant={triageOpen ? 'primary' : 'secondary'}
-                className="topbar-triage-btn"
+                className={'topbar-triage-btn' + (triageOpen ? ' is-open' : '')}
                 aria-pressed={triageOpen}
                 onClick={() => setTriageOpen(v => !v)}
-                title="打开 / 收起 Codex Review Triage 队列 (Ctrl/Cmd + Shift + A)"
+                title="打开 / 收起 Codex / ChatGPT Agent 审查汇总面板 (Ctrl/Cmd + Shift + A)"
               >
-                <span>⚡ Codex Triage</span>
-                {totalOpenAnnotations > 0 ? (
-                  <span className="triage-count-pill">{totalOpenAnnotations}</span>
+                <span>⚡ Codex Agent</span>
+                {totalReviewBundleCount > 0 ? (
+                  <span className="triage-count-pill">{totalReviewBundleCount}</span>
                 ) : null}
               </Button>
               <Button
@@ -1744,6 +1800,15 @@ function App() {
                 title="打开全局命令面板 (Ctrl/Cmd + K)"
               >
                 Ctrl+K
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="topbar-guide-btn"
+                onClick={handleReplayOnboarding}
+                title="查看 GitReviewLite 新手使用引导"
+              >
+                ? 引导
               </Button>
               <Button
                 size="sm"
@@ -1939,6 +2004,7 @@ function App() {
                     annotations={currentFileAnnotations}
                     onAddAnnotation={handleAddAnnotation}
                     onOpenTriage={handleOpenTriage}
+                    totalReviewBundleCount={totalReviewBundleCount}
                   />
                 )}
               </Card>
@@ -1965,6 +2031,7 @@ function App() {
               onJumpToAnnotation={handleJumpToAnnotation}
               onRefreshRepo={handleRefresh}
               fileNotesCount={fileNotesCount}
+              reviewSummary={reviewSummary}
               onImportFileNotes={handleImportFileNotes}
               onNotify={showNotice}
             />
@@ -2018,6 +2085,17 @@ function App() {
             onOpenTriage={() => handleOpenTriage(null)}
             onRefreshCodex={handleRefreshCodex}
             onAnnotateCurrentFile={selectedPath ? handleAnnotateCurrentFile : undefined}
+            onOpenOnboarding={handleReplayOnboarding}
+          />
+
+          <OnboardingTour
+            open={onboardingOpen}
+            onComplete={handleFinishOnboarding}
+            onSkip={handleFinishOnboarding}
+            onOpenCodexAgent={() => {
+              handleFinishOnboarding();
+              setTriageOpen(true);
+            }}
           />
 
           <AlertDialog.Root
